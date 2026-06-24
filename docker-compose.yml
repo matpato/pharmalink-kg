@@ -1,0 +1,172 @@
+###############################################################################
+#                                                                             #
+# @file: docker-compose.yml                                                  #
+# @description: Orchestrates all services for the pharmalink-kg pipeline     #
+#               PostgreSQL (Airflow metadata) + Neo4j + Airflow              #
+#                                                                             #
+###############################################################################
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      MEDJSONIFY_REPO: https://github.com/matpato/MedJsonify.git
+      MEDJSONIFY_BRANCH: main
+  image: pharmalink-kg:latest
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__FERNET_KEY: "4AqbpqSvD6FYqOJGftMw3seq45BSprdTlaHVhrvvew8="
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    AIRFLOW__SMTP__SMTP_HOST: smtp.example.com
+    AIRFLOW__SMTP__SMTP_USER: admin@example.com
+    AIRFLOW__SMTP__SMTP_PASSWORD: ""
+    AIRFLOW__SMTP__SMTP_PORT: 587
+    AIRFLOW__SMTP__SMTP_MAIL_FROM: admin@example.com
+    PYTHONPATH: "/opt/airflow/dags:${PYTHONPATH:-}"
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+    # DAG files — MedJsonify (live-editable)
+    - ../MedJsonify/airflow/dags/medjsonify_dag.py:/opt/airflow/dags/medjsonify_dag.py:ro
+    - ../MedJsonify/airflow/dags/converter_dag.py:/opt/airflow/dags/converter_dag.py:ro
+    - ../MedJsonify/airflow/dags/ner_dag.py:/opt/airflow/dags/ner_dag.py:ro
+    - ../MedJsonify/airflow/dags/neo4j_dag.py:/opt/airflow/dags/neo4j_dag.py:ro
+    - ../MedJsonify/airflow/dags/graph_export_dag.py:/opt/airflow/dags/graph_export_dag.py:ro
+    - ../MedJsonify/airflow/dags/data_acquisition_dag.py:/opt/airflow/dags/data_acquisition_dag.py:ro
+    - ../MedJsonify/airflow/dags/utils:/opt/airflow/dags/utils:ro
+    # DAG files — pharmalink-kg (live-editable)
+    - ./airflow/dags/similarity_dag.py:/opt/airflow/dags/similarity_dag.py:ro
+    - ./airflow/dags/kge_dag.py:/opt/airflow/dags/kge_dag.py:ro
+    - ./airflow/dags/pharmalink_dag.py:/opt/airflow/dags/pharmalink_dag.py:ro
+    # Input CSVs — written by MedJsonify graph_export_dag, read by pharmalink-kg
+    - ../MedJsonify/04_database/output:/opt/airflow/input
+    # Output CSVs — written by pharmalink-kg pipeline
+    - ./output:/opt/airflow/output
+    # pharmalink-kg modules (live-editable without rebuilding image)
+    - ./01_similarities:/opt/airflow/dags/similarities
+    - ./02_kge:/opt/airflow/dags/kge
+  depends_on:
+    postgres:
+      condition: service_healthy
+  networks:
+    - pharmalink-net
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL — Airflow metadata database
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    networks:
+      - pharmalink-net
+
+  # ---------------------------------------------------------------------------
+  # Neo4j — Knowledge Graph database
+  # Ports remapped to avoid conflicts with local instances
+  # ---------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:5.18
+    environment:
+      NEO4J_AUTH: neo4j/testpassword
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 2g
+    ports:
+      - "7475:7474"
+      - "7688:7687"
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "testpassword", "RETURN 1"]
+      interval: 20s
+      retries: 10
+      start_period: 30s
+    networks:
+      - pharmalink-net
+
+  # ---------------------------------------------------------------------------
+  # Airflow DB init + user creation (runs once, then exits)
+  # ---------------------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com \
+          --password admin
+        airflow variables set notification_email admin@example.com
+    restart: "no"
+    networks:
+      - pharmalink-net
+
+  # ---------------------------------------------------------------------------
+  # Airflow Webserver
+  # ---------------------------------------------------------------------------
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    networks:
+      - pharmalink-net
+
+  # ---------------------------------------------------------------------------
+  # Airflow Scheduler
+  # ---------------------------------------------------------------------------
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    networks:
+      - pharmalink-net
+
+volumes:
+  postgres-data:
+  neo4j-data:
+  neo4j-logs:
+  airflow-logs:
+
+networks:
+  pharmalink-net:
+    driver: bridge
