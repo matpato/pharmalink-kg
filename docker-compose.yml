@@ -43,6 +43,9 @@ x-airflow-common: &airflow-common
     - ./airflow/dags/pharmalink_dag.py:/opt/airflow/dags/pharmalink_dag.py:ro
     # Input CSVs — written by MedJsonify graph_export_dag, read by pharmalink-kg
     - ../MedJsonify/04_database/output:/opt/airflow/input
+    # MedJsonify config files (live)
+    - ../MedJsonify/01_upload/upload.ini:/opt/airflow/dags/upload/upload.ini
+    - ../MedJsonify/04_database/neo4j.ini:/opt/airflow/dags/database/neo4j.ini
     # Output CSVs — written by pharmalink-kg pipeline
     - ./output:/opt/airflow/output
     # pharmalink-kg modules (live-editable without rebuilding image)
@@ -81,6 +84,11 @@ services:
   # ---------------------------------------------------------------------------
   neo4j:
     image: neo4j:5.18
+    hostname: medjsonify_neo4j
+    networks:
+      pharmalink-net:
+        aliases:
+          - medjsonify_neo4j
     environment:
       NEO4J_AUTH: neo4j/testpassword
       NEO4J_PLUGINS: '["apoc"]'
@@ -98,8 +106,6 @@ services:
       interval: 20s
       retries: 10
       start_period: 30s
-    networks:
-      - pharmalink-net
 
   # ---------------------------------------------------------------------------
   # Airflow DB init + user creation (runs once, then exits)
