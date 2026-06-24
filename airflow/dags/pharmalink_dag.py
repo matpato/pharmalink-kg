@@ -177,7 +177,7 @@ def validate_kge_outputs(**kwargs):
 # ---------------------------------------------------------------------------
 
 with DAG(
-    dag_id='7_pharmalink_pipeline',
+    dag_id='pharmalink_pipeline',
     description='Master pipeline: structural similarity → KGE recommendations',
     schedule_interval=None,
     start_date=datetime.now(),
