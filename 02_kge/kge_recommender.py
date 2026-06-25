@@ -14,6 +14,10 @@
 #                                                                             #
 # (author: Matilde Pato & Carolina Pereira)                                   #
 #                                                                             #
+#  python3 kg_recommender.py --output-dir ./my_results                        #
+# Train KGE and evaluate
+# sudo docker exec airflow-webserver python3 /opt/airflow/dags/kge/kge_recommender.py \
+#  --input-dir /opt/airflow/dags/database/output --output-dir ./my_results 
 ###############################################################################
 
 from __future__ import annotations
@@ -29,6 +33,11 @@ from pykeen.evaluation import RankBasedEvaluator
 from pykeen.pipeline import pipeline
 from pykeen.predict import predict_target
 from pykeen.triples import TriplesFactory
+
+import scipy.sparse as sp
+import torch
+from implicit.als import AlternatingLeastSquares
+from implicit.bpr import BayesianPersonalizedRanking
 
 # ---------------------------------------------------------------------------- #
 # Constants
@@ -164,34 +173,95 @@ def train_recommender(
 # 4. Evaluate per relation
 # ---------------------------------------------------------------------------- #
 
-def evaluate_per_relation(rec: TrainedRecommender) -> pd.DataFrame:
-    """
-    Evaluate indication and contraindication prediction separately.
-    Returns a DataFrame with n_test, MRR, and Hits@10 per relation.
-    """
+def precision_recall_ndcg_at_k(predicted: list[str], relevant: set[str], k: int) -> tuple[float, float, float]:
+    pred_k = predicted[:k]
+    hits = [1.0 if item in relevant else 0.0 for item in pred_k]
+    precision = sum(hits) / k
+    recall = sum(hits) / len(relevant) if relevant else 0.0
+    dcg = sum(h / np.log2(i + 2) for i, h in enumerate(hits))
+    ideal = [1.0] * min(len(relevant), k)
+    idcg = sum(h / np.log2(i + 2) for i, h in enumerate(ideal))
+    ndcg = dcg / idcg if idcg > 0 else 0.0
+    return precision, recall, ndcg
+
+K_VALUES = (5, 10)
+
+def evaluate_per_relation(
+    rec: TrainedRecommender,
+    disease_ids: list[str] | None = None,
+) -> pd.DataFrame:
     evaluator = RankBasedEvaluator(filtered=True)
     rows = []
     for relation in (INDICATED, CONTRAINDICATED):
         if relation not in rec.full_tf.relation_to_id:
             continue
-        rel_id           = rec.full_tf.relation_to_id[relation]
-        mask             = rec.testing_tf.mapped_triples[:, 1] == rel_id
+        rel_id = rec.full_tf.relation_to_id[relation]
+        mask = rec.testing_tf.mapped_triples[:, 1] == rel_id
         relation_triples = rec.testing_tf.mapped_triples[mask]
         if relation_triples.shape[0] == 0:
             continue
+
+        # --- rank-based metrics ---
+        disease_entity_ids = (
+            [rec.full_tf.entity_to_id[d] for d in disease_ids 
+            if d in rec.full_tf.entity_to_id]
+            if disease_ids is not None else None
+        )
+                
         result = evaluator.evaluate(
             model=rec.model,
             mapped_triples=relation_triples,
             restrict_relations_to=[rel_id],
+            restrict_entities_to=disease_entity_ids,
             additional_filter_triples=[rec.training_tf.mapped_triples],
+            targets=("tail",), 
+            do_time_consuming_checks=False,
             use_tqdm=False,
         )
-        rows.append({
+        row = {
             "relation": relation,
             "n_test":   int(relation_triples.shape[0]),
             "MRR":      result.get_metric("both.realistic.inverse_harmonic_mean_rank"),
             "Hits@10":  result.get_metric("both.realistic.hits_at_10"),
-        })
+            "AMRI":     result.get_metric("both.realistic.adjusted_arithmetic_mean_rank_index"),
+            "Z-MRR":    result.get_metric("both.realistic.z_inverse_harmonic_mean_rank"),
+        }
+
+        # --- Precision@k / Recall@k / NDCG@k ---
+        if disease_ids is not None:
+            test_relevant: dict[str, set[str]] = {}
+            labeled = rec.full_tf.label_triples(relation_triples)
+            for drug, _, disease in labeled:
+                test_relevant.setdefault(drug, set()).add(disease)
+
+            # compute scores ONCE per drug
+            drug_predictions: dict[str, list[str]] = {}
+            for drug in test_relevant:
+                pred = predict_target(
+                    model=rec.model,
+                    head=drug,
+                    relation=relation,
+                    triples_factory=rec.full_tf,
+                )
+                df = pred.filter_triples(rec.training_tf).df
+                df = df[df["tail_label"].isin(disease_ids)]
+                df = df.sort_values("score", ascending=False)
+                drug_predictions[drug] = df["tail_label"].tolist()
+
+            # reuse predictions for each k
+            for k in K_VALUES:
+                p_scores, r_scores, n_scores = [], [], []
+                for drug, relevant in test_relevant.items():
+                    predicted = drug_predictions[drug][:k]  # slice, no recompute
+                    p, r, n = precision_recall_ndcg_at_k(predicted, relevant, k)
+                    p_scores.append(p)
+                    r_scores.append(r)
+                    n_scores.append(n)
+                row[f"P@{k}"]    = round(np.mean(p_scores), 3)
+                row[f"R@{k}"]    = round(np.mean(r_scores), 3)
+                row[f"NDCG@{k}"] = round(np.mean(n_scores), 3)
+
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -254,49 +324,134 @@ def coverage_safe_folds(
 
 def cross_validate(
     tf: TriplesFactory,
+    relations: list[str] = [INDICATED, CONTRAINDICATED, SIMILAR_TO],
+    use_veto: bool = True,
     k: int = 5,
     min_degree: int = 2,
-    model_name: str = "ComplEx",
+    models: list[str] = ["ComplEx", "RotatE"],
     embedding_dim: int = 64,
     num_epochs: int = 200,
     random_seed: int = 0,
+    disease_ids: list[str] | None = None,
 ) -> pd.DataFrame:
     """
     Train and evaluate across k coverage-safe folds.
     Returns per-relation MRR / Hits@10 as mean ± std across folds.
     """
-    filtered = filter_min_degree(tf, min_degree=min_degree)
-    print(f"After min_degree={min_degree} filtering: {filtered.num_entities} entities, "
-          f"{filtered.num_triples} triples (from {tf.num_entities} / {tf.num_triples}).")
 
-    folds    = coverage_safe_folds(filtered, k=k, random_state=random_seed)
+    # Step 1 — filter to requested relations only
+    mask = torch.isin(
+        tf.mapped_triples[:, 1],
+        torch.tensor([tf.relation_to_id[r] for r in relations if r in tf.relation_to_id])
+    )
+    tf_ablated = TriplesFactory.from_labeled_triples(
+        tf.label_triples(tf.mapped_triples[mask])
+    )
+
+    # Step 2 — filter min degree on the ABLATED graph, not the original
+    filtered = filter_min_degree(tf_ablated, min_degree=min_degree)
+    print(f"After min_degree={min_degree} filtering: {filtered.num_entities} entities, "
+          f"{filtered.num_triples} triples (from {tf_ablated.num_entities} / {tf_ablated.num_triples}).")
+
+    # Step 3 — everything else unchanged, uses filtered which is now ablation-aware
+    folds = coverage_safe_folds(filtered, k=k, random_state=random_seed)
     per_fold = []
+
     for fold_idx, (training_tf, testing_tf) in enumerate(folds):
-        result = pipeline(
-            training=training_tf,
-            testing=testing_tf,
-            model=model_name,
-            model_kwargs=dict(embedding_dim=embedding_dim),
-            training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False),
-            random_seed=random_seed + fold_idx,
+
+        # --- shared train/test indicated pairs for ALS and BPR ---
+        train_indicated = [(h, t) for h, r, t in
+                           filtered.label_triples(training_tf.mapped_triples)
+                           if r == INDICATED]
+        test_indicated  = [(h, t) for h, r, t in
+                           filtered.label_triples(testing_tf.mapped_triples)
+                           if r == INDICATED]
+
+        drug_ids_fold    = sorted(filtered.entity_to_id)
+        disease_ids_fold = disease_ids or sorted(filtered.entity_to_id)
+        drug_idx    = {d: i for i, d in enumerate(drug_ids_fold)}
+        disease_idx = {d: i for i, d in enumerate(disease_ids_fold)}
+
+        # build sparse matrix for this fold only
+        rows = [drug_idx[d] for d, _ in train_indicated if d in drug_idx]
+        cols = [disease_idx[dis] for _, dis in train_indicated if dis in disease_idx]
+        data = np.ones(len(rows), dtype=np.float32)
+        train_matrix = sp.csr_matrix(
+            (data, (rows, cols)),
+            shape=(len(drug_ids_fold), len(disease_ids_fold))
         )
-        rec = TrainedRecommender(
-            model=result.model,
-            full_tf=filtered,
-            training_tf=training_tf,
-            testing_tf=testing_tf,
-        )
-        fold_metrics         = evaluate_per_relation(rec)
-        fold_metrics["fold"] = fold_idx
-        per_fold.append(fold_metrics)
-        print(f"  fold {fold_idx} done")
+
+        # ground truth for this fold
+        test_relevant: dict[str, set[str]] = {}
+        for drug, disease in test_indicated:
+            test_relevant.setdefault(drug, set()).add(disease)
+        eval_drugs = sorted(test_relevant)
+
+         # --- KGE models ---
+        for model_name in models:
+            result = pipeline(
+                    training=training_tf,
+                    testing=testing_tf,
+                    model=model_name,
+                    model_kwargs=dict(embedding_dim=embedding_dim),
+                    training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False),
+                    random_seed=random_seed + fold_idx,
+                )
+            rec = TrainedRecommender(
+                model=result.model,
+                full_tf=filtered,
+                training_tf=training_tf,
+                testing_tf=testing_tf,
+            )
+            fold_metrics = evaluate_per_relation(rec, disease_ids=disease_ids_fold)
+            fold_metrics["fold"]  = fold_idx
+            fold_metrics["model"] = model_name
+            per_fold.append(fold_metrics)
+            print(f"    {model_name} done")
+
+        # --- ALS ---
+        als = AlternatingLeastSquares(factors=32, regularization=0.1,
+                                      iterations=50, random_state=random_seed)
+        als.fit(train_matrix, show_progress=False)
+
+        # --- BPR ---
+        bpr = BayesianPersonalizedRanking(factors=32, iterations=200,
+                                          random_state=random_seed)
+        bpr.fit(train_matrix, show_progress=False)
+
+        for model_name, implicit_model in [("ALS", als), ("BPR", bpr)]:
+            for k_val in K_VALUES:
+                p_scores, r_scores, n_scores = [], [], []
+                for drug in eval_drugs:
+                    if drug not in drug_idx:
+                        continue
+                    uidx = drug_idx[drug]
+                    ids, _ = implicit_model.recommend(
+                        uidx, train_matrix[uidx],
+                        N=k_val, filter_already_liked_items=True
+                    )
+                    predicted = [disease_ids_fold[i] for i in ids]
+                    p, r, n = precision_recall_ndcg_at_k(predicted, test_relevant[drug], k_val)
+                    p_scores.append(p)
+                    r_scores.append(r)
+                    n_scores.append(n)
+                per_fold.append({
+                    "relation": INDICATED,
+                    "fold": fold_idx,
+                    "model": model_name,
+                    f"P@{k_val}":    round(np.mean(p_scores), 3),
+                    f"R@{k_val}":    round(np.mean(r_scores), 3),
+                    f"NDCG@{k_val}": round(np.mean(n_scores), 3),
+                })
+        print(f"    ALS/BPR done")
 
     all_folds = pd.concat(per_fold, ignore_index=True)
-    return (
-        all_folds.groupby("relation")[["MRR", "Hits@10"]]
+    summary = (
+        all_folds.groupby(["model", "relation"])[["MRR", "Hits@10", "P@5", "R@5", "NDCG@5", "P@10", "R@10", "NDCG@10"]]
         .agg(["mean", "std"])
         .round(3)
     )
+    return summary
 
 
 # ---------------------------------------------------------------------------- #
@@ -381,13 +536,15 @@ def run(
     num_epochs: int = 200,
     top_k: int = 10,
     cv_k: int = 5,
+    output_dir: Path = Path("results"),
+    quick: bool = False
 ) -> TrainedRecommender:
     """
     Full pipeline:
       1. Load CSVs
       2. Build knowledge graph
-      3. Train with 80/20 split  → evaluate per relation
-      4. k-fold cross-validation → MRR / Hits@10 (mean ± std)
+      3. k-fold cross-validation → MRR / Hits@10 (mean ± std)
+      4. Train with 80/20 split  → evaluate per relation
       5. Recommend for each drug
 
     Returns the TrainedRecommender from the 80/20 split so callers can
@@ -415,7 +572,77 @@ def run(
     print(f"\nGraph — entities: {tf.num_entities}, "
           f"relations: {tf.num_relations}, triples: {tf.num_triples}")
 
-    # 3. 80/20 split + train
+    if quick:
+        # single train + evaluate + recommend
+        print("\n[quick mode] Training single model...")
+        rec = train_recommender(tf, model_name=model_name, num_epochs=num_epochs)
+
+        print("\nPer-relation metrics:")
+        metrics_df = evaluate_per_relation(rec)
+        print(metrics_df.to_string(index=False))
+        metrics_df.to_csv(output_dir / 'kge_metrics.csv', index=False)
+
+        # use first drug that actually has indications
+        rel_id = tf.relation_to_id[INDICATED]
+        mask = tf.mapped_triples[:, 1] == rel_id
+        first_drug_id = tf.mapped_triples[mask][0, 0].item()
+        drug = tf.entity_id_to_label[first_drug_id]
+
+        print(f"\nTop-{top_k} recommendations for {drug}:") 
+        recs = recommend_for_drug(rec, drug=drug, candidate_diseases=disease_ids, top_k=top_k)
+        print(recs.to_string(index=False))
+        recs.to_csv(output_dir / 'kge_recommendations.csv', index=False)
+        return
+    
+
+    # 3. k-fold cross-validation + ablation study
+    print(f"\n{'='*60}")
+    print(f"{cv_k}-FOLD CROSS-VALIDATION + ABLATION STUDY")
+    print(f"{'='*60}")
+
+    ABLATIONS = [
+        ("Full model",          [INDICATED, CONTRAINDICATED, SIMILAR_TO], True),
+        ("No drug similarity",  [INDICATED, CONTRAINDICATED],             True),
+        ("No contraindication", [INDICATED, SIMILAR_TO],                  False),
+        ("No veto",             [INDICATED, CONTRAINDICATED, SIMILAR_TO], False),
+        ("Indication only",     [INDICATED],                              False),
+    ]
+
+    all_results = []
+    for name, relations, use_veto in ABLATIONS:
+        print(f"\n--- Ablation: {name} ---")
+        try:
+            cv_summary = cross_validate(
+                tf,
+                relations=relations,
+                use_veto=use_veto,
+                k=cv_k,
+                models=["ComplEx", "RotatE"],
+                embedding_dim=embedding_dim,
+                num_epochs=num_epochs,
+                disease_ids=disease_ids,
+            )
+            cv_summary.insert(0, "ablation", name)
+            all_results.append(cv_summary)
+            print(cv_summary)
+        except Exception as e:
+            print(f"Ablation '{name}' skipped: {e}")
+
+    print(f"\n{'='*60}")
+    print("FINAL ABLATION COMPARISON")
+    print(f"{'='*60}")
+    print(pd.concat(all_results))
+    final_results = pd.concat(all_results)
+    # flatten multi-level columns: ("MRR", "mean") -> "MRR_mean"
+    final_results.columns = ["_".join(col).strip("_") for col in final_results.columns]
+    final_results = final_results.reset_index()
+
+    output_path = output_dir / "ablation_results.csv"
+    final_results.to_csv(output_path, index=False)
+    print(f"\nResults saved to {output_path}")
+
+
+    # 4. 80/20 split + train
     print(f"\n{'='*60}")
     print("80/20 SPLIT")
     print(f"{'='*60}")
@@ -427,23 +654,6 @@ def run(
     )
     print("\nPer-relation test metrics (80/20):")
     print(evaluate_per_relation(rec).to_string(index=False))
-
-    # 4. k-fold cross-validation
-    print(f"\n{'='*60}")
-    print(f"{cv_k}-FOLD CROSS-VALIDATION")
-    print(f"{'='*60}")
-    try:
-        cv_summary = cross_validate(
-            tf,
-            k=cv_k,
-            model_name=model_name,
-            embedding_dim=embedding_dim,
-            num_epochs=num_epochs,
-        )
-        print(f"\nCross-validated per-relation metrics (mean / std across {cv_k} folds):")
-        print(cv_summary)
-    except Exception as e:
-        print(f"Cross-validation skipped: {e}")
 
     # 5. Recommendations using the 80/20 model
     print(f"\n{'='*60}")
@@ -466,10 +676,17 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Train KGE recommender and evaluate")
+    parser.add_argument('--quick', action='store_true',
+                    help='Quick mode: single train/evaluate/recommend, no ablation or CV')
     parser.add_argument(
         '--input-dir',
         default=str(Path(__file__).parent.parent.parent / 'MedJsonify' / '04_database' / 'output'),
         help='Directory containing indicated.csv, contraindicated.csv, and similar.csv',
+    )
+    parser.add_argument(
+        '--output-dir',
+        default=str(Path(__file__).parent / 'results'),
+        help='Directory to save ablation results CSV',
     )
     parser.add_argument('--model',  default='ComplEx', help='PyKEEN model name')
     parser.add_argument('--epochs', type=int, default=200)
@@ -477,7 +694,10 @@ if __name__ == "__main__":
     parser.add_argument('--cv-k',   type=int, default=5)
     args = parser.parse_args()
 
-    BASE = Path(args.input_dir)
+    BASE       = Path(args.input_dir)
+    OUTPUT_DIR = Path(args.output_dir)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
     run(
         indicated_csv=str(BASE / 'indicated.csv'),
         contraindicated_csv=str(BASE / 'contraindicated.csv'),
@@ -486,4 +706,6 @@ if __name__ == "__main__":
         num_epochs=args.epochs,
         top_k=args.top_k,
         cv_k=args.cv_k,
+        output_dir=OUTPUT_DIR,
+        quick=args.quick
     )

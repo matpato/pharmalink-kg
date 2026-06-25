@@ -34,8 +34,8 @@ default_args = {
     'retry_delay': timedelta(minutes=5),
 }
 
-INPUT_DIR  = '/opt/airflow/input'   # indicated.csv + contraindicated.csv (from MedJsonify)
-OUTPUT_DIR = '/opt/airflow/output'  # similar.csv, kge_metrics.csv, kge_recommendations.csv
+INPUT_DIR  = '/opt/airflow/input'   # indicated.csv + contraindicated.csv (from MedJsonify) and similar.csv
+OUTPUT_DIR = '/opt/airflow/output'  # kge_metrics.csv, kge_recommendations.csv, ablation_results.csv
 
 # ---------------------------------------------------------------------------
 # Task functions — similarity
@@ -61,14 +61,14 @@ def compute_similarity(**kwargs):
     result = compute_similar_csv(
         indicated_csv=os.path.join(INPUT_DIR,  'indicated.csv'),
         contraindicated_csv=os.path.join(INPUT_DIR,  'contraindicated.csv'),
-        output_path=os.path.join(OUTPUT_DIR, 'similar.csv'),
+        output_path=os.path.join(INPUT_DIR, 'similar.csv'),
     )
     logging.info(f"Similarity done: {len(result)} pairs written.")
 
 
 def validate_similarity_output(**kwargs):
     import pandas as pd
-    path = os.path.join(OUTPUT_DIR, 'similar.csv')
+    path = os.path.join(INPUT_DIR, 'similar.csv')
     if not os.path.exists(path):
         raise FileNotFoundError(f"similar.csv not found at {path}")
     df = pd.read_csv(path)
@@ -83,7 +83,7 @@ def validate_kge_inputs(**kwargs):
     required = [
         os.path.join(INPUT_DIR,  'indicated.csv'),
         os.path.join(INPUT_DIR,  'contraindicated.csv'),
-        os.path.join(OUTPUT_DIR, 'similar.csv'),
+        os.path.join(INPUT_DIR, 'similar.csv'),
     ]
     missing = [p for p in required if not os.path.exists(p)]
     if missing:
@@ -99,7 +99,7 @@ def train_and_evaluate(**kwargs):
     indicated_pairs, contraindicated_pairs, similar_pairs = load_pairs_from_csvs(
         os.path.join(INPUT_DIR,  'indicated.csv'),
         os.path.join(INPUT_DIR,  'contraindicated.csv'),
-        os.path.join(OUTPUT_DIR, 'similar.csv'),
+        os.path.join(INPUT_DIR, 'similar.csv'),
     )
     tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs)
     logging.info(f"Graph: {tf.num_entities} entities, {tf.num_triples} triples")
@@ -113,18 +113,48 @@ def train_and_evaluate(**kwargs):
 def cross_validate(**kwargs):
     from kge.kge_recommender import (
         load_pairs_from_csvs, build_triples_factory, cross_validate as cv,
+        INDICATED, CONTRAINDICATED, SIMILAR_TO,
     )
+    import pandas as pd
+
     indicated_pairs, contraindicated_pairs, similar_pairs = load_pairs_from_csvs(
         os.path.join(INPUT_DIR,  'indicated.csv'),
         os.path.join(INPUT_DIR,  'contraindicated.csv'),
-        os.path.join(OUTPUT_DIR, 'similar.csv'),
+        os.path.join(INPUT_DIR, 'similar.csv'),
     )
     tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs)
-    try:
-        summary = cv(tf, k=5)
-        logging.info(f"Cross-validation (mean ± std across 5 folds):\n{summary}")
-    except Exception as e:
-        logging.warning(f"Cross-validation skipped: {e}")
+    ABLATIONS = [
+        ("Full model",          [INDICATED, CONTRAINDICATED, SIMILAR_TO], True),
+        ("No drug similarity",  [INDICATED, CONTRAINDICATED],             True),
+        ("No contraindication", [INDICATED, SIMILAR_TO],                  False),
+        ("No veto",             [INDICATED, CONTRAINDICATED, SIMILAR_TO], False),
+        ("Indication only",     [INDICATED],                              False),
+    ]
+
+    all_results = []
+    for name, relations, use_veto in ABLATIONS:
+        logging.info(f"Ablation: {name}")
+        try:
+            summary = cv(
+                tf,
+                relations=relations,
+                use_veto=use_veto,
+                k=5,
+                models=["ComplEx", "RotatE"],
+            )
+            summary.columns = ["_".join(col).strip("_") for col in summary.columns]
+            summary = summary.reset_index()
+            summary.insert(0, "ablation", name)
+            all_results.append(summary)
+            logging.info(f"\n{summary}")
+        except Exception as e:
+            logging.warning(f"Ablation '{name}' skipped: {e}")
+
+    if all_results:
+        final_results = pd.concat(all_results, ignore_index=True)
+        output_path = os.path.join(OUTPUT_DIR, 'ablation_results.csv')
+        final_results.to_csv(output_path, index=False)
+        logging.info(f"Ablation results saved to {output_path}")
 
 
 def generate_recommendations(**kwargs):
@@ -136,7 +166,7 @@ def generate_recommendations(**kwargs):
     indicated_pairs, contraindicated_pairs, similar_pairs = load_pairs_from_csvs(
         os.path.join(INPUT_DIR,  'indicated.csv'),
         os.path.join(INPUT_DIR,  'contraindicated.csv'),
-        os.path.join(OUTPUT_DIR, 'similar.csv'),
+        os.path.join(INPUT_DIR, 'similar.csv'),
     )
     tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs)
 
@@ -164,7 +194,7 @@ def generate_recommendations(**kwargs):
 
 def validate_kge_outputs(**kwargs):
     import pandas as pd
-    for name in ('kge_metrics.csv', 'kge_recommendations.csv'):
+    for name in ('kge_metrics.csv', 'kge_recommendations.csv', 'ablation_results.csv'):
         path = os.path.join(OUTPUT_DIR, name)
         if not os.path.exists(path):
             raise FileNotFoundError(f"{name} not found at {path}")

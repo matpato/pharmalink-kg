@@ -11,6 +11,11 @@
 # pairwise Tanimoto + Morgan structural similarity via RDKit/ChEBI SMILES,    #
 # filters pairs where |tanimoto| < 0.7, and writes similar.csv.               #
 #                                                                             #
+#                                                                             #
+# 1. Compute drug similarity
+# sudo docker exec airflow-webserver python3 /opt/airflow/dags/similarities/structural_similarity.py \
+#  --input-dir  /opt/airflow/input \
+#  --output-dir /opt/airflow/input
 ###############################################################################
 
 import itertools
