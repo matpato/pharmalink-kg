@@ -123,7 +123,7 @@ pharmalink-kg/
 
 ## Data Sources & Ontologies
 
-When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `drugs, relation, disease`. When used with MedJsonify:
+When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `(drugs, relation, disease)`. When used with MedJsonify:
 
 | Source | Description |
 |---|---|
@@ -152,7 +152,7 @@ When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `d
 ### Build the image
 
 ```bash
-git clone https://github.com/your-username/pharmalink-kg.git
+git clone https://github.com/matpato/pharmalink-kg.git
 cd pharmalink-kg
 sudo docker build -t pharmalink-kg:latest .
 ```
