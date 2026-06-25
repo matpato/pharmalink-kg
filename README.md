@@ -297,7 +297,7 @@ Returns per-relation MRR, Hits@10, AMRI, Z-MRR, P@k, R@k, NDCG@k on the held-out
 
 ## Troubleshooting
 
-### Permission denied on mounted directories
+1. Permission denied on mounted directories
 
 After every container restart:
 
@@ -309,19 +309,19 @@ sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/input/
 sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/output/
 ```
 
-### UTF-8 encoding errors on CSV files
+2. UTF-8 encoding errors on CSV files
 
 FDA Purple Book CSVs use Windows-1252 encoding. The pipeline handles this
 automatically in `tasks.py` before calling `convert_all_files()`. No manual
 intervention needed.
 
-### Neo4j empty after rebuild
+3. Neo4j empty after rebuild
 
 Neo4j data persists in a Docker volume (`neo4j-data`). If empty after rebuild,
 do not stop Neo4j — rerun only `medjsonify_dag` from the `load_to_neo4j` task
 in the Airflow UI.
 
-### Output files not visible on host
+4. Output files not visible on host
 
 Check which path is volume-mounted:
 
@@ -331,16 +331,15 @@ sudo docker inspect airflow-webserver | grep -A3 "Mounts"
 
 Write output to the mounted path explicitly using `--output-dir`.
 
-### Module not found errors
+5. Module not found errors
 
-All dependencies are installed in the Docker image. If a module is missing,
-add it to the `pip install` block in `Dockerfile` and rebuild:
+All dependencies are installed in the Docker image. If a module is missing, add it to the `pip install` block in `Dockerfile` and rebuild:
 
 ```bash
 sudo docker build -t pharmalink-kg:latest .
 ```
 
-### Container name already in use
+6. Container name already in use
 
 ```bash
 sudo docker rm airflow-webserver airflow-scheduler 2>/dev/null || true
@@ -352,15 +351,10 @@ Then rerun `start.sh` steps 7 and 8 only (do not stop Postgres or Neo4j).
 
 ## Limitations
 
-- **Transductive only.** Models learn embeddings by ID. A drug or disease never
-  seen in training cannot be scored at inference time. Inductive models with
-  molecular features are required for cold-start generalization.
-- **No calibration.** KGE scores are not probabilities. The veto threshold is
-  rank-calibrated within the model's own score distribution.
-- **Metric variance.** On small graphs, variance across folds is high —
-  always report mean ± std, never a single split number.
-- **Clinical disclaimer.** Recommendations produced by this system are for
-  research purposes only and must not be used for any medical decision.
+- **Transductive only.** Models learn embeddings by ID. A drug or disease never seen in training cannot be scored at inference time. Inductive models with molecular features are required for cold-start generalization.
+- **No calibration.** KGE scores are not probabilities. The veto threshold is rank-calibrated within the model's own score distribution.
+- **Metric variance.** On small graphs, variance across folds is high — always report mean ± std, never a single split number.
+- **Clinical disclaimer.** Recommendations produced by this system are for research purposes only and must not be used for any medical decision.
 
 ---
 
@@ -378,7 +372,7 @@ If you use pharmalink-kg in your research, please cite:
 @software{pharmalink_kg2026,
   title  = {pharmalink-kg: Knowledge Graph Embedding for Drug-Disease Prediction},
   year   = {2025},
-  author = {Matilde Pato, Carolina Pereira, Nuno Datia}
+  author = {Matilde Pato, Carolina Pereira, Nuno Datia},
   url    = {https://github.com/matpato/pharmalink-kg}
 }
 ```
