@@ -35,7 +35,35 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(mess
 # ---------------------------------------------------------------------------- #
 
 SIMILARITY_THRESHOLD = 0.7   # |tanimoto| < threshold → include in similar.csv
-CHEBI_PREFIX = "CHEBI_"
+JACCARD_THRESHOLD = 0.3      # lower bar for functional fallback
+CHEBI_API            = "https://www.ebi.ac.uk/chebi/backend/api/public/compound"
+PUBCHEM_NAME_API     = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name"
+
+CHEBI_PREFIX = "CHEBI:"
+
+# ---------------------------------------------------------------------------- #
+# CSV helpers
+# ---------------------------------------------------------------------------- #
+
+def _read_csv_no_header(path: str) -> pd.DataFrame:
+    """
+    Read a two-column CSV (drug, disease) always returning headerless data.
+    If a header row is present it is detected and dropped automatically.
+    IDs (CHEBI_10023, DB01069, DOID_0050073) always contain digits;
+    header labels (drugs, disease) never do -- reliable discriminator.
+    """
+    df = pd.read_csv(path, header=None)
+    # if the first row looks like a header (no digits in first cell), drop it
+    first_cell = str(df.iloc[0, 0])
+    if not any(c.isdigit() for c in first_cell):
+        df = df.iloc[1:].reset_index(drop=True)
+    
+    return df
+
+def _extract_drug_ids(csv_path: str) -> list:
+    """Return unique drug IDs from the first column of a drug-disease CSV."""
+    df = _read_csv_no_header(csv_path)
+    return [_normalise_id(x) for x in df.iloc[:, 0].dropna().unique()]
 
 
 # ---------------------------------------------------------------------------- #
@@ -104,131 +132,170 @@ def _structural_similarity(smile1: str, smile2: str) -> dict:
 # ChEBI SMILES fetcher  (adapted from KB)
 # ---------------------------------------------------------------------------- #
 
-def _fetch_smiles(chebi_ids: list) -> pd.DataFrame:
+def _normalise_id(drug_id: str) -> str:
+    """Normalise CHEBI_10023 -> CHEBI:10023 (underscore -> colon separator)."""
+    drug_id = drug_id.strip()
+    if drug_id.startswith("CHEBI_"):
+        return drug_id.replace("CHEBI_", "CHEBI:", 1)
+    return drug_id
+
+
+def _fetch_smiles(drug_ids: list) -> pd.DataFrame:
     """
-    Fetch SMILES for a list of CHEBI IDs (e.g. 'CHEBI_12345') via ChEBI 2.0 REST API.
+    Fetch SMILES for a list of drug IDs (ChEBI or DrugBank) via their
+    respective REST APIs.
+      ChEBI  (CHEBI_XXXXX) -> ChEBI 2.0 REST API
+      DrugBank (DB0XXXXX)  -> PubChem xref/RegistryID API
     Returns a DataFrame with columns ['chebi', 'smile'].
+    ('chebi' column name kept for compatibility with downstream code.)
     """
-    # ChEBI 2.0 REST API (SOAP was retired in Sep 2025)
-    # endpoint: /chebi/backend/api/public/compound/{numeric_id}/
-    CHEBI_API = "https://www.ebi.ac.uk/chebi/backend/api/public/compound"
-
+   
     smile_rows = []
-
-    for chebi_id in chebi_ids:
-        numeric_id = chebi_id.replace('CHEBI_', '').replace('CHEBI:', '')
+    for raw_id in drug_ids:
+        drug_id = _normalise_id(raw_id)
         try:
-            resp = requests.get(
-                f"{CHEBI_API}/{numeric_id}/",
-                headers={'Accept': 'application/json'},
-                timeout=15
-            )
-            if resp.ok:
-                data = resp.json()
-                # SMILES is under default_structure.smiles
-                struct = data.get('default_structure', {})
-                smiles = struct.get('smiles') if isinstance(struct, dict) else None
-                if smiles:
-                    smile_rows.append({'chebi': chebi_id, 'smile': smiles})
-                    logging.info(f"  Got SMILES for {chebi_id}")
+            if drug_id.startswith("CHEBI"):
+                # --- ChEBI ---
+                numeric_id = drug_id.split(":")[1]
+                resp = requests.get(
+                    f"{CHEBI_API}/{numeric_id}/",
+                    timeout=15,
+                )
+                if resp.ok:
+                    data   = resp.json()
+                    struct = data.get("default_structure", {})
+                    smiles = struct.get("smiles") if isinstance(struct, dict) else None
+                    if smiles:
+                        smile_rows.append({"drug_id": drug_id, "smile": smiles})
+                        logging.info(f"  Got SMILES for {drug_id} (ChEBI)")
+                    else:
+                        logging.debug(f"  No SMILES for {drug_id}: keys={list(data.keys())}")
                 else:
-                    logging.debug(f"  No SMILES for {chebi_id}: keys={list(data.keys())}")
+                    logging.warning(f"  HTTP {resp.status_code} for {drug_id}: {resp.text[:100]}")
+
+            elif drug_id.startswith("DB"):
+                resp = requests.get(
+                    f"{PUBCHEM_NAME_API}/{drug_id}/property/IsomericSMILES,CanonicalSMILES/JSON",
+                    timeout=15,
+                )
+                if resp.ok:
+                    data = resp.json()
+                    props = data.get("PropertyTable", {}).get("Properties", [{}])[0]
+                    # prefer IsomericSMILES, fall back to CanonicalSMILES
+                    smiles = props.get("IsomericSMILES") or props.get("CanonicalSMILES")
+                    if smiles:
+                        smile_rows.append({"drug_id": drug_id, "smile": smiles})
+                        logging.info(f"  Got SMILES for {drug_id} (DrugBank/PubChem)")
+                    else:
+                        logging.warning(f"  No SMILES in response for {drug_id}")
+                else:
+                    logging.warning(f"  HTTP {resp.status_code} for {drug_id}: {resp.text[:100]}")
+                    
             else:
-                logging.warning(f"  HTTP {resp.status_code} for {chebi_id}: {resp.text[:100]}")
+                logging.warning(f"  Unknown ID format, skipping: {drug_id}")
+
         except Exception as e:
-            logging.warning(f"  Error fetching {chebi_id}: {e}")
+            logging.warning(f"  Error fetching {drug_id}: {e}")
 
-    return pd.DataFrame(smile_rows, columns=['chebi', 'smile'])
+    return pd.DataFrame(smile_rows, columns=["drug_id", "smile"])
 
+
+def _jaccard_similarity(set_a: set, set_b: set) -> float:
+    if not set_a and not set_b:
+        return 0.0
+    return len(set_a & set_b) / len(set_a | set_b)
+
+
+def _build_drug_disease_map(indicated_csv: str) -> dict[str, set]:
+    """drug -> set of diseases it treats, from indicated.csv."""
+    df = pd.read_csv(indicated_csv, header=None)
+    drug_diseases = {}
+    for drug, disease in zip(df.iloc[:, 0], df.iloc[:, 1]):
+        drug = _normalise_id(str(drug))
+        drug_diseases.setdefault(drug, set()).add(str(disease))
+    return drug_diseases
 
 # ---------------------------------------------------------------------------- #
 # Core logic
 # ---------------------------------------------------------------------------- #
-
-def _extract_chebi_ids(csv_path: str) -> list:
-    """
-    Read a CSV with a 'drugs' column and return unique CHEBI IDs
-    (rows where the drug ID starts with CHEBI_).
-    """
-    df = pd.read_csv(csv_path)
-    if 'drugs' not in df.columns:
-        raise ValueError(f"'drugs' column not found in {csv_path}")
-    chebi_ids = df['drugs'][df['drugs'].str.startswith(CHEBI_PREFIX)].unique().tolist()
-    return chebi_ids
-
 
 def compute_similar_csv(
     indicated_csv: str,
     contraindicated_csv: str,
     output_path: str,
     threshold: float = SIMILARITY_THRESHOLD,
+    jaccard_threshold: float = JACCARD_THRESHOLD,
 ) -> pd.DataFrame:
     """
-    Compute pairwise structural similarity between all CHEBI drugs found in
-    indicated.csv and contraindicated.csv, filter by threshold, and write
-    similar.csv.
+    Compute pairwise structural similarity between all drugs (ChEBI and
+    DrugBank) found in indicated.csv and contraindicated.csv, filter by
+    threshold, and write similar.csv.
 
+    Duplicates are eliminated at the source: each unordered pair (A, B) is
+    computed exactly once by canonicalising to min(A,B), max(A,B) before
+    building the combinations list.
+    
     Args:
-        indicated_csv:      Path to indicated.csv
+        indicated_csv:       Path to indicated.csv
         contraindicated_csv: Path to contraindicated.csv
-        output_path:        Path to write similar.csv
-        threshold:          Keep pairs where tanimoto < threshold (default 0.7)
-
+        output_path:         Path to write similar.csv
+        threshold:           Keep pairs where tanimoto >= threshold (default 0.7)
+                             Both tanimoto and morgan use the same 0-1 scale.
     Returns:
         DataFrame with columns [drugsA, drugsB, tanimoto, morgan]
     """
-    # 1. Collect unique CHEBI IDs from both CSVs
-    logging.info("Reading drug IDs from CSVs...")
-    chebi_indicated     = _extract_chebi_ids(indicated_csv)
-    chebi_contraindicated = _extract_chebi_ids(contraindicated_csv)
-    chebi_all = list(set(chebi_indicated + chebi_contraindicated))
-    logging.info(f"Found {len(chebi_all)} unique CHEBI drugs")
+    # 1. collect unique drug IDs
+    all_drug_ids = list(set(
+        _extract_drug_ids(indicated_csv) +
+        _extract_drug_ids(contraindicated_csv)
+    ))
+    chebi_ids    = [d for d in all_drug_ids if d.startswith("CHEBI")]
+    drugbank_ids = [d for d in all_drug_ids if d.startswith("DB")]
+    logging.info(f"Found {len(chebi_ids)} ChEBI and {len(drugbank_ids)} DrugBank drugs")
 
-    if len(chebi_all) < 2:
-        logging.warning("Not enough CHEBI drugs to compute similarity.")
+    if len(all_drug_ids) < 2:
+        logging.warning("Not enough drugs to compute similarity.")
         return pd.DataFrame(columns=['drugsA', 'drugsB', 'tanimoto', 'morgan'])
 
-    # 2. Fetch SMILES from ChEBI
-    logging.info("Fetching SMILES from ChEBI web service (this may take a while)...")
-    smiles_df = _fetch_smiles(chebi_all)
-    logging.info(f"Got SMILES for {len(smiles_df)} / {len(chebi_all)} drugs")
+    # 2. fetch SMILES
+    logging.info("Fetching SMILES (this may take a while)...")
+    smiles_df  = _fetch_smiles(all_drug_ids)
+    smiles_map = smiles_df.set_index('drug_id')['smile'].to_dict()  # correct key
+    valid_ids  = sorted(smiles_map.keys())  # sorted → combinations already canonical
+    logging.info(f"Got SMILES for {len(valid_ids)} / {len(all_drug_ids)} drugs")
 
-    if smiles_df.empty:
-        logging.error("No SMILES retrieved — cannot compute similarity.")
+    if len(valid_ids) < 2:
+        logging.warning("Not enough drugs with valid SMILES.")
         return pd.DataFrame(columns=['drugsA', 'drugsB', 'tanimoto', 'morgan'])
 
-    smiles_map = smiles_df.set_index('chebi')['smile'].to_dict()
-    valid_ids  = list(smiles_map.keys())
-
-    # 3. Compute pairwise similarity for all combinations
-    logging.info(f"Computing pairwise similarity for {len(valid_ids)} drugs...")
-    rows = []
+    # 3. compute pairwise similarity -- no duplicates by construction
     pairs = list(itertools.combinations(valid_ids, 2))
-    total = len(pairs)
-
+    logging.info(f"Computing {len(pairs)} pairs...")
+    rows = []
     for i, (drugA, drugB) in enumerate(pairs):
         if i % 100 == 0:
-            logging.info(f"  {i}/{total} pairs processed...")
-
+            logging.info(f"  {i}/{len(pairs)} pairs processed...")
         sim = _structural_similarity(smiles_map[drugA], smiles_map[drugB])
+        if sim['tanimoto'] >= threshold or sim['morgan'] >= threshold:
+            rows.append((drugA, drugB, sim['tanimoto'], sim['morgan']))
 
-        # Filter: keep pairs where tanimoto < threshold
-        if sim['tanimoto'] > 0 and sim['tanimoto'] < threshold:
-            rows.append({
-                'drugsA':    drugA,
-                'drugsB':    drugB,
-                'tanimoto':  sim['tanimoto'],
-                'morgan':    sim['morgan'],
-            })
+    # Two drugs are similar if they treat the same diseases
+    failed_ids    = [d for d in all_drug_ids if d not in smiles_map]
+    drug_diseases = _build_drug_disease_map(indicated_csv)
+
+    for drugA, drugB in itertools.combinations(failed_ids, 2):
+        j = _jaccard_similarity(drug_diseases.get(drugA, set()), drug_diseases.get(drugB, set()))
+        if j >= jaccard_threshold:
+            rows.append((drugA, drugB, j, j))  # store jaccard in both tanimoto and morgan columns
+
 
     result_df = pd.DataFrame(rows, columns=['drugsA', 'drugsB', 'tanimoto', 'morgan'])
-    logging.info(f"Found {len(result_df)} similar pairs (tanimoto < {threshold})")
+    logging.info(f"Found {len(result_df)} similar pairs")
 
-    # 4. Write output
+    # 4. write -- no header, no index
     os.makedirs(Path(output_path).parent, exist_ok=True)
-    result_df.to_csv(output_path, index=False)
-    logging.info(f"Saved similar.csv -> {output_path}")
-
+    result_df.to_csv(output_path, index=False, header=False)
+    logging.info(f"Saved -> {output_path}")
     return result_df
 
 

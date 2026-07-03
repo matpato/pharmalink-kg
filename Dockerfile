@@ -81,6 +81,8 @@ RUN git clone --depth 1 --branch ${MEDJSONIFY_BRANCH} ${MEDJSONIFY_REPO} /tmp/Me
 RUN find /opt/airflow/dags/NER/ontologies/scripts -name "*.sh" \
         -exec chmod +x {} + 2>/dev/null || true
 
+RUN pip install pronto --break-system-packages
+
 # -----------------------------------------------------------------------
 # .airflowignore
 # -----------------------------------------------------------------------
@@ -92,6 +94,8 @@ RUN printf 'upload/\njsonify/\nNER/\ndatabase/\nsimilarities/\nkge/\n' \
 # -----------------------------------------------------------------------
 COPY 01_similarities/ /opt/airflow/dags/similarities/
 COPY 02_kge/          /opt/airflow/dags/kge/
+COPY 03_benchmark/          /opt/airflow/dags/benchmark/
+
 
 RUN chown -R airflow:airflow /opt/airflow/dags/
 
@@ -117,7 +121,12 @@ RUN pip install --no-cache-dir \
     tenacity \
     pykeen \
     implicit \
-    scikit-learn
+    scikit-learn \
+    pandas
+
+RUN pip install --break-system-packages matplotlib networkx pyvis 2>&1
+RUN pip install seaborn
+
 
 RUN python3 -c "import nltk; \
     nltk.download('punkt', quiet=True); \

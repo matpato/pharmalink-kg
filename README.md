@@ -73,10 +73,12 @@ pharmalink-kg/
 │   |   ├── similar.csv               # Structural similarity pairs
 │   │   ├── indicated.csv             # (drug, relation, disease) triples
 │   │   └── contraindicated.csv       # (drug, relation, disease) triples
-│   │
 │   ├── output/               # results land here
 │   │   ├── ablation_results.csv      # Cross-validation + ablation metrics
-│   │   └── recommendations.csv       # Top-k drug-disease recommendations
+│   │   ├── recommendations.csv       # Top-k drug-disease recommendations
+│   │   └── benchmark/
+│   │       ├── kge_recommendations.csv  ← Hetionet results
+│   │       └── kge_metrics.csv
 │   └── run_pharmalink.sh             # builds image, runs similarity + KGE
 │
 ├── integrated/               # Option B: with MedJsonify + Airflow
