@@ -52,9 +52,10 @@ A **knowledge-graph-embedding** pipeline for drug-disease relationship predictio
 8. [Design Rationale](#design-rationale)
 9. [Key API](#key-api)
 10. [Troubleshooting](#troubleshooting)
-11. [Limitations](#limitations)
-12. [License](#license)
-13. [How to Cite](#how-to-cite)
+11. [AI-Assisted Documentation Disclaimer](#ai-assisted-documentation-disclaimer)
+12. [Limitations](#limitations)
+13. [License](#license)
+14. [How to Cite](#how-to-cite)
 
 ---
 
@@ -357,6 +358,16 @@ Then rerun `start.sh` steps 7 and 8 only (do not stop Postgres or Neo4j).
 - **No calibration.** KGE scores are not probabilities. The veto threshold is rank-calibrated within the model's own score distribution.
 - **Metric variance.** On small graphs, variance across folds is high — always report mean ± std, never a single split number.
 - **Clinical disclaimer.** Recommendations produced by this system are for research purposes only and must not be used for any medical decision.
+
+---
+
+## AI-Assisted Documentation Disclaimer
+
+The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them. 
+
+Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed. 
+
+AI assistance was limited to improving the clarity and readability of existing documentation — it did not originate the research idea, design decisions, or implementation choices, all of which remain the sole responsibility of the authors. 
 
 ---
 

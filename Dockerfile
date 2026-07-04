@@ -102,30 +102,11 @@ RUN chown -R airflow:airflow /opt/airflow/dags/
 # -----------------------------------------------------------------------
 # Install all Python dependencies
 # -----------------------------------------------------------------------
-RUN pip install --no-cache-dir \
-    jsonifyer==0.1.10 \
-    python-Levenshtein>=0.12.2 \
-    fuzzywuzzy[speedup]>=0.18.0 \
-    owlready2==0.47 \
-    tqdm==4.67.1 \
-    neo4j==5.28.0 \
-    pandas>=2.0.0 \
-    openpyxl>=3.0.0 \
-    rdkit-pypi \
-    nltk>=3.8.0 \
-    beautifulsoup4>=4.9.3 \
-    lxml>=4.9.0 \
-    requests \
-    apache-airflow-providers-common-sql \
-    apache-airflow-providers-postgres \
-    tenacity \
-    pykeen \
-    implicit \
-    scikit-learn \
-    pandas
-
-RUN pip install --break-system-packages matplotlib networkx pyvis 2>&1
-RUN pip install seaborn
+# All Python dependencies (MedJsonify/NER stack + KG recommender stack +
+# viz extras) are now pinned in a single requirements.txt instead of being
+# split across three separate RUN pip install steps with inconsistent flags.
+COPY requirements.txt /opt/airflow/requirements.txt
+RUN pip install --no-cache-dir -r /opt/airflow/requirements.txt
 
 
 RUN python3 -c "import nltk; \
