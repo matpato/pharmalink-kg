@@ -30,8 +30,6 @@
 [![Pandas](https://img.shields.io/badge/Pandas-150458?logo=pandas&logoColor=fff)](https://pandas.pydata.org)
 [![Website](https://img.shields.io/website-up-down-green-red/http/shields.io.svg)](https://shields.io/)
 
-
-
 ## Overview
 
 A **knowledge-graph-embedding** pipeline for drug-disease relationship prediction. Builds a multi-relational graph from indication, contraindication, and structural similarity edges, trains KGE models (ComplEx, RotatE), and surfaces ranked recommendations with a contraindication veto.
@@ -363,9 +361,9 @@ Then rerun `start.sh` steps 7 and 8 only (do not stop Postgres or Neo4j).
 
 ## AI-Assisted Documentation Disclaimer
 
-The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them. 
+The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them.
 
-Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed. 
+Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed.
 
 AI assistance was limited to improving the clarity and readability of existing documentation — it did not originate the research idea, design decisions, or implementation choices, all of which remain the sole responsibility of the authors. 
 
