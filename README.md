@@ -1,18 +1,3 @@
-<div id="top"></div>
-
-<!-- PROJECT LOGO -->
-<br />
-<div style="display: flex; align-items: center;">
-    <div style="flex: 1;">
-        <a href="https://isel.pt" target="_blank">
-            <img src="./img/01_ISEL-Logotipo-RGB_Horizontal.png" alt="ISEL logo" style="width: 500px; height: auto;">
-        </a>
-    </div>
-    <div style="flex: 3; text-align: left; padding-left: 20px;">
-        <h3>pharmalink-kg</h3>
-    </div>
-</div>
-
 <!-- PROJECT SHIELDS -->
 <!--
 *** I'm using markdown "reference style" links for readability.
@@ -30,11 +15,13 @@
 [![Pandas](https://img.shields.io/badge/Pandas-150458?logo=pandas&logoColor=fff)](https://pandas.pydata.org)
 [![Website](https://img.shields.io/website-up-down-green-red/http/shields.io.svg)](https://shields.io/)
 
+
+
 ## Overview
 
-A **knowledge-graph-embedding** pipeline for drug-disease relationship prediction. Builds a multi-relational graph from indication, contraindication, and structural similarity edges, trains KGE models (ComplEx, RotatE), and surfaces ranked recommendations with a contraindication veto.
+A **knowledge-graph-embedding** pipeline for drug-disease relationship prediction. Builds a multi-relational graph from indication, contraindication, and structural similarity edges, trains KGE models, and surfaces ranked recommendations with a contraindication veto.
 
-*pharmalink-kg* works **standalone** with any source of drug-disease data, and integrates with [MedJsonify](https://github.com/matpato/MedJsonify) when a full FDA data ingestion pipeline is needed.
+*pharmalink-kg* works **standalone** with any source of drug-disease data, and integrates with MedJsonify when a full FDA data ingestion pipeline is needed.
 
 ---
 
@@ -62,11 +49,19 @@ A **knowledge-graph-embedding** pipeline for drug-disease relationship predictio
 ```
 pharmalink-kg/
 ├── 01_similarities/          # Structural drug similarity (Tanimoto / RDKit)
-│   └── structural_similarity.py  # Reads indicated.csv → writes similar.csv
+│   ├── disease_similarity.csv    # Ontological similarity pairs
+│   └── structural_similarity.py  # Structural similarity pairs
 │
 ├── 02_kge/                       # Knowledge graph embedding pipeline
 │   └── kge_recommender.py        # Graph construction, training, CV, inference
 │
+├── 03_benchmark/                 # Create benchmark datasets
+│   ├──build_hetionet_csv.csv    
+│   └── build_pharmacotherapydb_csv.py  
+|
+├── 04_plots/                       
+│   └── plots.py        
+|
 ├── standalone/               # Option A: no Airflow, no MedJsonify
 │   ├── input/                # place your own CSVs here
 │   |   ├── similar.csv               # Structural similarity pairs
@@ -153,7 +148,7 @@ When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `(
 ### Build the image
 
 ```bash
-git clone https://github.com/matpato/pharmalink-kg.git
+git clone https://github.com/<name>/pharmalink-kg.git
 cd pharmalink-kg
 sudo docker build -t pharmalink-kg:latest .
 ```
@@ -361,9 +356,9 @@ Then rerun `start.sh` steps 7 and 8 only (do not stop Postgres or Neo4j).
 
 ## AI-Assisted Documentation Disclaimer
 
-The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them.
+The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them. 
 
-Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed.
+Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed. 
 
 AI assistance was limited to improving the clarity and readability of existing documentation — it did not originate the research idea, design decisions, or implementation choices, all of which remain the sole responsibility of the authors. 
 
@@ -383,7 +378,7 @@ If you use pharmalink-kg in your research, please cite:
 @software{pharmalink_kg2026,
   title  = {pharmalink-kg: Knowledge Graph Embedding for Drug-Disease Prediction},
   year   = {2025},
-  author = {Matilde Pato, Carolina Pereira, Nuno Datia},
-  url    = {https://github.com/matpato/pharmalink-kg}
+  author = {},
+  url    = {}
 }
 ```

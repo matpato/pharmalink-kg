@@ -23,7 +23,7 @@ GPU_FLAG=""
 CUDA_DEVICE=""
 STEP="all"
 FROM_MEDJSONIFY=0
-BENCHMARK=false
+BENCHMARK=""
 QUICK=""
 EPOCHS=""
 EPOCHS_VALUE=""
@@ -31,6 +31,7 @@ EMBEDDING_DIM=""
 CV_K=""
 MODEL=""
 SKIP_EXPERIMENTS=false
+LOO=false
 DISEASE_THRESHOLD=""
 OBO_URL=""
 OBO_FILE=""
@@ -42,6 +43,7 @@ DRUG=""
 DISEASE=""
 MIN_DRUGS=""
 MAX_PLOTS=""
+BOXPLOT_CSV=""
 
 
 while [[ $# -gt 0 ]]; do
@@ -59,9 +61,17 @@ while [[ $# -gt 0 ]]; do
         --rebuild)
             sudo docker rmi pharmalink-kg:latest 2>/dev/null || true
             shift ;;
-        --benchmark)
-            BENCHMARK=true
+        --loo)
+            LOO=true
             shift ;;
+        --benchmark)
+             if [[ -n "$2" && "$2" != --* ]]; then
+                BENCHMARK="$2"
+                shift 2
+            else
+                BENCHMARK="hetionet"   #  --benchmark defaults to hetionet, same as before
+                shift
+            fi ;;
         --quick)
             QUICK="--quick"
             shift ;;
@@ -109,7 +119,10 @@ while [[ $# -gt 0 ]]; do
                 shift
             done
             PLOT_MODELS="${PLOT_MODEL_ARGS[*]}"
-            ;;     
+            ;;  
+        --boxplot-csv)
+            BOXPLOT_CSV="$2"
+            shift 2 ;;    
         --n-diseases)
             N_DISEASES="--n-diseases $2"
             shift 2 ;;
@@ -208,11 +221,13 @@ echo "Epochs: ${EPOCHS/--epochs /}"
 echo "Embedding dim: ${EMBEDDING_DIM/--embedding-dim /}"
 echo "DEBUG: EPOCHS='$EPOCHS' EMBEDDING_DIM='$EMBEDDING_DIM'" >&2
 echo "CV-K: ${CV_K_VALUE:-default}"
+echo "LOO: ${LOO:-false}"
 echo "Models: ${MODEL/--models /}"
 echo "Quick: ${QUICK:-no}"
-echo "Benchmark: ${BENCHMARK:-false}"
+echo "Benchmark: ${BENCHMARK:-none} (${BENCHMARK:+enabled})"
 echo "Plot mode: $PLOT_MODE"
 echo "Plot model: $PLOT_MODEL"
+echo "Boxplot CSV: ${BOXPLOT_CSV:-not set}"
 echo "========================================"
 
 # -----------------------------------------------------------------------
@@ -250,44 +265,118 @@ sudo chmod -R 777 $INPUT
 sudo chmod -R 777 $OUTPUT
 
 
+# -----------------------------------------------------------------------
+# Step 0: Hetionet benchmark (optional)
+# -----------------------------------------------------------------------
+if [ "$STEP" == "all" ] || [ "$STEP" == "0" ]; then
+    if [ "$BENCHMARK" == "hetionet" ]; then
+        echo ""
+        echo "Step 0: Building Hetionet benchmark CSVs..."
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $PHARMALINK/03_benchmark:/opt/airflow/dags/benchmark \
+            pharmalink-kg:latest /opt/airflow/dags/benchmark/build_hetionet_csv.py \
+            --output-dir /data
+        echo "Hetionet CSVs written to $INPUT"
+
+    elif [ "$BENCHMARK" == "pharmacotherapydb" ]; then
+        echo ""
+        echo "Step 0: Building PharmacotherapyDB benchmark CSVs..."
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $PHARMALINK/03_benchmark:/opt/airflow/dags/benchmark \
+            pharmalink-kg:latest /opt/airflow/dags/benchmark/build_pharmacotherapydb_csv.py \
+            --input-dir /data/benchmark \
+            --indications-filename pharmacotherapydb_indications.tsv \
+            --output-dir /data/benchmark
+        echo "PharmacotherapyDB CSVs written to $INPUT"
+
+    else
+        echo ""
+        echo "Step 0: no benchmark selected, nothing to build."
+    fi
+fi
+
+# -----------------------------------------------------------------------
+# Step 0b: Build final ID->name datasets (drug-disease + drug-similarity)
+# -----------------------------------------------------------------------
+if [ "$STEP" == "all" ] || [ "$STEP" == "0b" ]; then
+    echo ""
+    echo "Step 0b: Building final drug-disease and drug-similarity datasets..."
+    sudo docker run --rm \
+        --entrypoint python3 \
+        -v $INPUT:/data \
+        -v $PHARMALINK/05_ids:/opt/airflow/dags/ids \
+        pharmalink-kg:latest /opt/airflow/dags/ids/build_final_dataset.py \
+        --dataset-dir /data/dataset \
+        --output-dir /data/dataset
+    echo "Final datasets written to $INPUT/dataset"
+fi
+
 
 # -----------------------------------------------------------------------
 # Step 1: Structural similarity (ChEBI) + DrugBank
 # -----------------------------------------------------------------------
 if [ "$STEP" == "all" ] || [ "$STEP" == "1" ]; then
-    echo ""
-    echo "Step 1: Computing structural similarity (ChEBI)..."
-    sudo docker run --rm \
-        $GPU_FLAG \
-        $CUDA_DEVICE \
-        --entrypoint python3 \
-        -v $INPUT/dataset:/data \
-        -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
-        pharmalink-kg:latest /opt/airflow/dags/similarities/structural_similarity.py \
-        --input-dir /data \
-        --output-dir /data
-    echo "similar.csv written to $INPUT/dataset"
-fi
+    if [ "$BENCHMARK" == "hetionet" ]; then
+        echo ""
+        echo "Step 1: skipped -- hetionet compound/disease similarity is built directly in Step 0."
 
+    else
+        if [ "$BENCHMARK" == "pharmacotherapydb" ]; then
+            SIM_DIR="$INPUT/benchmark"
+            HETIONET_CONTRA="$SIM_DIR/hetionet_contraindicated.csv"
+            if [ ! -s "$HETIONET_CONTRA" ]; then
+                echo "ERROR: $HETIONET_CONTRA missing or empty."
+                exit 1
+            fi
+            cp "$HETIONET_CONTRA" "$SIM_DIR/contraindicated.csv"
+            echo "Using hetionet_contraindicated.csv as the real contraindicated.csv for similarity computation."
+        else
+            SIM_DIR="$INPUT/dataset"
+        fi
 
-# -----------------------------------------------------------------------
-# Step 1b: Disease similarity
-# -----------------------------------------------------------------------
-if [ "$STEP" == "all" ] || [ "$STEP" == "1b" ]; then
-    echo ""
-    echo "Step 1b: Computing disease similarity..."
-    sudo docker run --rm \
-        --entrypoint python3 \
-        -v $INPUT/dataset:/data \
-        -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
-        pharmalink-kg:latest /opt/airflow/dags/similarities/disease_similarity.py \
-        --indicated-csv       /data/indicated.csv \
-        --contraindicated-csv /data/contraindicated.csv \
-        --output-dir          /data \
-        $DISEASE_THRESHOLD \
-        $OBO_URL \
-        $OBO_FILE
-    echo "disease_similar.csv written to $INPUT/dataset"
+        echo ""
+        echo "Step 1: Computing structural similarity (ChEBI)..."
+        sudo docker run --rm \
+            $GPU_FLAG \
+            $CUDA_DEVICE \
+            --entrypoint python3 \
+            -v $SIM_DIR:/data \
+            -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
+            pharmalink-kg:latest /opt/airflow/dags/similarities/structural_similarity.py \
+            --input-dir /data \
+            --output-dir /data
+        echo "similar.csv written to $SIM_DIR"
+
+        echo ""
+        echo "Step 1: Computing disease similarity..."
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $SIM_DIR:/data \
+            -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
+            pharmalink-kg:latest /opt/airflow/dags/similarities/disease_similarity.py \
+            --indicated-csv       /data/indicated.csv \
+            --contraindicated-csv /data/contraindicated.csv \
+            --output-dir          /data \
+            $DISEASE_THRESHOLD \
+            $OBO_URL \
+            $OBO_FILE
+        echo "disease_similar.csv written to $SIM_DIR"
+
+        if [ "$BENCHMARK" == "pharmacotherapydb" ]; then
+            if [ -f "$SIM_DIR/similar.csv" ]; then
+                mv "$SIM_DIR/similar.csv" "$SIM_DIR/pharmacotherapydb_compound_sim.csv"
+                echo "Renamed -> $SIM_DIR/pharmacotherapydb_compound_sim.csv"
+            fi
+            if [ -f "$SIM_DIR/disease_similar.csv" ]; then
+                mv "$SIM_DIR/disease_similar.csv" "$SIM_DIR/pharmacotherapydb_disease_sim.csv"
+                echo "Renamed -> $SIM_DIR/pharmacotherapydb_disease_sim.csv"
+            fi
+        fi
+    fi
 fi
 
 # -----------------------------------------------------------------------
@@ -295,15 +384,21 @@ fi
 # -----------------------------------------------------------------------
 if [ "$STEP" == "all" ] || [ "$STEP" == "2" ]; then
     if [ ! -f "$INPUT/dataset/similar.csv" ]; then
-    echo "ERROR: similar.csv not found in $INPUT/dataset"
-    echo "Run Step 1 first: bash standalone/run.sh --step 1"
-    exit 1
+        echo "ERROR: similar.csv not found in $INPUT/dataset"
+        echo "Run Step 1 first: bash standalone/run.sh --step 1"
+        exit 1
     fi
 
     BENCHMARK_FLAG=""
-    if [ "$BENCHMARK" == "true" ]; then
-        BENCHMARK_FLAG="--benchmark"
-        OUTPUT_DIR=$OUTPUT/benchmark
+    OUTPUT_DIR="$OUTPUT/dataset"
+    if [ -n "$BENCHMARK" ]; then
+        BENCHMARK_FLAG="--benchmark $BENCHMARK"
+        OUTPUT_DIR="$OUTPUT/benchmark/$BENCHMARK"
+    fi
+
+    LOO_FLAG=""
+    if [ "$LOO" == "true" ]; then
+        LOO_FLAG="--loo"
     fi
 
     SKIP_EXPERIMENTS_FLAG=""
@@ -314,54 +409,33 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "2" ]; then
     echo ""
     echo "Step 2: Training KGE recommender..."
     sudo docker run --rm \
-    $GPU_FLAG \
-    $CUDA_DEVICE \
-    --entrypoint python3 \
-    -v $INPUT:/data \
-    -v $OUTPUT:/output \
-    -v $PHARMALINK/02_kge:/opt/airflow/dags/kge \
-    pharmalink-kg:latest /opt/airflow/dags/kge/kge_recommender.py \
-    --input-dir /data \
-    --output-dir /output \
-    $QUICK \
-    $EPOCHS \
-    $EMBEDDING_DIM \
-    $CV_K \
-    $MODEL \
-    $BENCHMARK_FLAG \
-    $SKIP_EXPERIMENTS_FLAG
-fi
-
-# -----------------------------------------------------------------------
-# Step 3: Hetionet benchmark (optional)
-# -----------------------------------------------------------------------
-if [ "$BENCHMARK" == "true" ]; then
-    OUTPUT_DIR=$OUTPUT/benchmark
-else
-    OUTPUT_DIR=$OUTPUT
-fi
-mkdir -p $OUTPUT_DIR
-
-if [ "$STEP" == "all" ] || [ "$STEP" == "3" ]; then
-    echo ""
-    echo "Step 0: Building Hetionet benchmark CSVs..."
-    sudo docker run --rm \
+        $GPU_FLAG \
+        $CUDA_DEVICE \
         --entrypoint python3 \
         -v $INPUT:/data \
-        -v $PHARMALINK/03_benchmark:/opt/airflow/dags/benchmark \
-        pharmalink-kg:latest /opt/airflow/dags/benchmark/build_hetionet_csv.py \
-        --output-dir /data
-    echo "Hetionet CSVs written to $INPUT"
+        -v $OUTPUT:/output \
+        -v $PHARMALINK/02_kge:/opt/airflow/dags/kge \
+        pharmalink-kg:latest /opt/airflow/dags/kge/kge_recommender.py \
+        --input-dir /data \
+        --output-dir /output \
+        $QUICK \
+        $EPOCHS \
+        $EMBEDDING_DIM \
+        $CV_K \
+        $MODEL \
+        $BENCHMARK_FLAG \
+        $LOO_FLAG \
+        $SKIP_EXPERIMENTS_FLAG
 fi
 
 
 # -----------------------------------------------------------------------
-# Step 4: Plots
+# Step 3: Plots
 # -----------------------------------------------------------------------
-if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
-    if [ "$BENCHMARK" == "true" ]; then
-        PLOTS_INPUT_DIR="/output/benchmark/dataset"
-        PLOTS_OUTPUT_DIR="/output/benchmark/plots"
+if [ "$STEP" == "all" ] || [ "$STEP" == "3" ]; then
+    if [ -n "$BENCHMARK" ]; then
+        PLOTS_INPUT_DIR="/output/benchmark/${BENCHMARK}"
+        PLOTS_OUTPUT_DIR="/output/benchmark/${BENCHMARK}/plots"
     else
         PLOTS_INPUT_DIR="/output/dataset"
         PLOTS_OUTPUT_DIR="/output/plots"
@@ -384,12 +458,10 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
             echo "Error: --mode agreement requires --plot-models or a prior --models list (from step 2)." >&2
             exit 1
         fi
-
         CSV_ARGS=()
         for m in "${MODELS_LIST[@]}"; do
             CSV_ARGS+=("${PLOTS_INPUT_DIR}/kge_recommendations_${m}_${RUN_TAG}.csv")
         done
-
         sudo docker run --rm \
             --entrypoint python3 \
             -v $INPUT:/data \
@@ -401,18 +473,31 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
             --mode agreement \
             --output-dir "$PLOTS_OUTPUT_DIR"
 
+    elif [ "${PLOT_MODE:-summary}" == "boxplot" ]; then
+        if [ -z "$BOXPLOT_CSV" ]; then
+            echo "Error: --mode boxplot requires --boxplot-csv <filename> (relative to $PLOTS_INPUT_DIR)." >&2
+            exit 1
+        fi
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $OUTPUT:/output \
+            -v $PHARMALINK/04_plots:/opt/airflow/dags/plots \
+            pharmalink-kg:latest /opt/airflow/dags/plots/plots.py \
+            --csv "${PLOTS_INPUT_DIR}/${BOXPLOT_CSV}" \
+            --mode boxplot \
+            --output-dir "$PLOTS_OUTPUT_DIR"
+
     else
         if [ -n "$PLOT_MODELS" ]; then
             MODELS_TO_RUN=($PLOT_MODELS)
         else
             MODELS_TO_RUN=("${PLOT_MODEL:-ComplEx}")
         fi
-
         CSV_ARGS=()
         for m in "${MODELS_TO_RUN[@]}"; do
             CSV_ARGS+=("${PLOTS_INPUT_DIR}/kge_recommendations_${m}_${RUN_TAG}.csv")
         done
-
         sudo docker run --rm \
             --entrypoint python3 \
             -v $INPUT:/data \
@@ -431,6 +516,30 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
             --output-dir "$PLOTS_OUTPUT_DIR"
     fi
 fi
+
+# -----------------------------------------------------------------------
+# Step 4: Map CHEBI/DOID IDs back to names on the recommendation output
+# -----------------------------------------------------------------------
+if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
+    if [ -n "$BENCHMARK" ]; then
+        RECS_DIR="$OUTPUT/benchmark/$BENCHMARK"
+    else
+        RECS_DIR="$OUTPUT/dataset"
+    fi
+
+    echo ""
+    echo "Step 4: Mapping IDs to names on recommendation output (API)..."
+    sudo docker run --rm \
+        --entrypoint python3 \
+        -v $OUTPUT:/output \
+        -v $PHARMALINK/05_ids:/opt/airflow/dags/ids \
+        pharmalink-kg:latest /opt/airflow/dags/ids/map_ids_to_names.py \
+        --mode api \
+        --input-dir "/output/${RECS_DIR#$OUTPUT/}" \
+        --output-dir "/output/${RECS_DIR#$OUTPUT/}_named"
+    echo "Name-mapped recommendations written to $RECS_DIR"
+fi
+
 # -----------------------------------------------------------------------
 # Summary
 # -----------------------------------------------------------------------

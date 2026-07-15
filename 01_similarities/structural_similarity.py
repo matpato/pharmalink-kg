@@ -5,7 +5,6 @@
 # @date: June 2026                                                            #
 # @version: 1.0                                                               #
 #                                                                             #
-# (author: Matilde Pato & Carolina Pereira)                                   #
 #                                                                             #
 # Reads CHEBI IDs from indicated.csv and contraindicated.csv, computes        #
 # pairwise Tanimoto + Morgan structural similarity via RDKit/ChEBI SMILES,    #
@@ -37,7 +36,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(mess
 SIMILARITY_THRESHOLD = 0.7   # |tanimoto| < threshold → include in similar.csv
 JACCARD_THRESHOLD = 0.3      # lower bar for functional fallback
 CHEBI_API            = "https://www.ebi.ac.uk/chebi/backend/api/public/compound"
-PUBCHEM_NAME_API     = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name"
+PUBCHEM_NAME_API = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name"
+PUBCHEM_XREF_API = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/xref/RegistryID"
 
 CHEBI_PREFIX = "CHEBI:"
 
@@ -175,22 +175,29 @@ def _fetch_smiles(drug_ids: list) -> pd.DataFrame:
 
             elif drug_id.startswith("DB"):
                 resp = requests.get(
-                    f"{PUBCHEM_NAME_API}/{drug_id}/property/IsomericSMILES,CanonicalSMILES/JSON",
+                    f"{PUBCHEM_XREF_API}/{drug_id}/property/SMILES,ConnectivitySMILES,IsomericSMILES,CanonicalSMILES/JSON",
                     timeout=15,
                 )
                 if resp.ok:
                     data = resp.json()
                     props = data.get("PropertyTable", {}).get("Properties", [{}])[0]
-                    # prefer IsomericSMILES, fall back to CanonicalSMILES
-                    smiles = props.get("IsomericSMILES") or props.get("CanonicalSMILES")
+                    # PubChem's xref/RegistryID endpoint returns "SMILES" (and
+                    # "ConnectivitySMILES"), not "IsomericSMILES"/"CanonicalSMILES" --
+                    # request all four and take whichever is actually present.
+                    smiles = (
+                        props.get("IsomericSMILES")
+                        or props.get("CanonicalSMILES")
+                        or props.get("SMILES")
+                        or props.get("ConnectivitySMILES")
+                    )
                     if smiles:
                         smile_rows.append({"drug_id": drug_id, "smile": smiles})
-                        logging.info(f"  Got SMILES for {drug_id} (DrugBank/PubChem)")
+                        logging.info(f"  Got SMILES for {drug_id} (DrugBank/PubChem xref)")
                     else:
-                        logging.warning(f"  No SMILES in response for {drug_id}")
+                        logging.warning(f"  200 OK but no SMILES property for {drug_id}: raw={data}")
                 else:
-                    logging.warning(f"  HTTP {resp.status_code} for {drug_id}: {resp.text[:100]}")
-                    
+                    logging.warning(f"  HTTP {resp.status_code} for {drug_id}: {resp.text[:200]}")
+            
             else:
                 logging.warning(f"  Unknown ID format, skipping: {drug_id}")
 

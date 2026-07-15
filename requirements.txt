@@ -1,0 +1,53 @@
+# =============================================================================
+# requirements.txt for pharmalink-kg
+#
+# Cross-referenced against:
+#   - Dockerfile's inline `pip install` blocks (MedJsonify/Airflow stack)
+#   - Actual imports in: kg_recommender.py, run_big_demo_v2.py, big_data.py,
+#     extend_kg.py, run_cv.py, compare_recommenders.py,
+#     compare_models_per_relation.py
+#
+# Notes from the cross-reference (see Dockerfile comments for details):
+#   - scipy and scikit-learn are imported directly (compare_recommenders.py:
+#     `scipy.sparse`, `sklearn.metrics`) but scipy was NOT in the original
+#     Dockerfile list -- only pulled in transitively via scikit-learn/pykeen.
+#     Pinning it explicitly avoids relying on someone else's dependency graph.
+#   - `pandas` was listed twice in the original Dockerfile pip install block.
+#     Consolidated here to a single entry.
+#   - matplotlib/networkx/pyvis/seaborn were installed in separate later
+#     RUN pip install steps (one with --break-system-packages, one without).
+#     Consolidated into one requirements file for consistency.
+# =============================================================================
+
+# ---- MedJsonify / Airflow ingestion + NER pipeline -------------------------
+pronto
+jsonifyer==0.1.10
+python-Levenshtein>=0.12.2
+fuzzywuzzy[speedup]>=0.18.0
+owlready2==0.47
+tqdm==4.67.1
+neo4j==5.28.0
+openpyxl>=3.0.0
+rdkit-pypi
+nltk>=3.8.0
+beautifulsoup4>=4.9.3
+lxml>=4.9.0
+requests
+apache-airflow-providers-common-sql
+apache-airflow-providers-postgres
+tenacity
+
+# ---- Knowledge-graph recommender stack --------------------------------
+numpy>=1.24,<2.0
+pandas>=2.0.0
+scipy>=1.10.0
+torch>=2.0.0
+pykeen>=1.11.0
+scikit-learn>=1.3.0
+implicit>=0.7.2
+
+# ---- Visualization / analysis extras ---------------------------------
+matplotlib>=3.7.0
+networkx>=3.0
+pyvis>=0.3.2
+seaborn>=0.12.0

@@ -3,16 +3,16 @@
 # @file: kge_recommender.py                                                   #
 # @description: Knowledge-Graph-Embedding recommender for drug-disease data.  #
 #                                                                             #
-#               Both a single 80/20 split and k-fold cross-validation    #
+#               Both a single LOO, 80/20 split and k-fold cross-validation    #
 #               are always run:                                               #
+#                 - LOO    -> leave-one-out                                   #
 #                 - 80/20  -> produces the usable TrainedRecommender model    #
 #                 - CV     -> produces robust per-relation MRR / Hits@10      #
 #                            (mean ± std across folds) for reporting          #
 #                                                                             #
-# @date: June 2026                                                            #
-# @version: 1.0                                                               #
+# @date: July 2026                                                            #
+# @version: 1.1                                                               #
 #                                                                             #
-# (author: Matilde Pato & Carolina Pereira)                                   #
 #                                                                             #
 #  python3 kg_recommender.py --output-dir ./my_results                        #
 # Train KGE and evaluate
@@ -23,6 +23,7 @@
 from __future__ import annotations
 import os
 os.environ["TORCH_MAX_MEM_QUIET"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +61,35 @@ INDICATED       = "is_indicated"
 CONTRAINDICATED = "is_contraindicated"
 SIMILAR_TO         = "is_structurally_similar"   # drug-drug
 DISEASE_SIMILAR_TO = "is_disease_similar"        # disease-disease
+
+DISEASE_MODIFYING = "is_disease_modifying"
+SYMPTOMATIC = "is_symptomatic"
+
+BENCHMARK_CONFIGS = {
+    "hetionet": {
+        "schema": "binary",  # is_indicated / is_contraindicated
+        "files": {
+            "indicated_csv": "hetionet_indicated.csv",
+            "contraindicated_csv": "hetionet_contraindicated.csv",
+            "similar_csv": "hetionet_compound_sim.csv",
+            "disease_similar_csv": "hetionet_disease_sim.csv",
+        },
+    },
+    "pharmacotherapydb": {
+        "schema": "graded",  # disease_modifying / symptomatic / contraindicated
+        "files": {
+            "modifying_csv": "pharmacotherapydb_dm.csv",
+            "symptomatic_csv": "pharmacotherapydb_sym.csv",
+            # PharmacotherapyDB's own `NOT` category is absence-of-benefit,
+            # not harm evidence (see earlier discussion) -- it must NOT be
+            # wired up as contraindicated_csv. Contraindication still has to
+            # come from a safety source (DrugCentral/FAERS/Hetionet CcD).
+            "contraindicated_csv": "hetionet_contraindicated.csv",  # verified 100% drug+disease overlap with PharmacotherapyDB, 2026-07
+            "similar_csv": "pharmacotherapydb_compound_sim.csv",
+            "disease_similar_csv": "pharmacotherapydb_disease_sim.csv",
+        },
+    },
+}
 
 # ---------------------------------------------------------------------------- #
 # 1. Load pairs from medjsonify CSVs
@@ -105,6 +135,26 @@ def _read_similarity_csv(path: str) -> pd.DataFrame:
     df.columns = ["drugsA", "drugsB"]
     return df
 
+def _read_pairs(path: str) -> list[tuple[str, str]]:
+    """Directed drug-disease pairs -- keep as-is."""
+    df = _read_drug_disease_csv(path)
+    return list(zip(df.iloc[:, 0], df.iloc[:, 1]))
+
+
+def _read_pairs_deduped(path: str) -> list[tuple[str, str]]:
+    """Undirected pairs -- keep only canonical (A,B) where A <= B."""
+    df = _read_similarity_csv(path)
+    seen  = set()
+    pairs = []
+    for a, b in zip(df.iloc[:, 0], df.iloc[:, 1]):
+        a, b = str(a), str(b)
+        key  = (min(a, b), max(a, b))
+        if key not in seen:
+            seen.add(key)
+            pairs.append((a, b))
+    return pairs
+
+
 def load_pairs_from_csvs(
     indicated_csv: str,
     contraindicated_csv: str,
@@ -116,34 +166,41 @@ def load_pairs_from_csvs(
     Handles both primary dataset (with header) and Hetionet (no header) formats.
     Similarity pairs are deduplicated -- (A,B) and (B,A) are treated as the same.
     """
-
-    def read_pairs(path: str) -> list[tuple[str, str]]:
-        """Directed pairs -- keep as-is."""
-        df = _read_drug_disease_csv(path)
-        return list(zip(df.iloc[:, 0], df.iloc[:, 1]))
-
-    def read_pairs_deduped(path: str) -> list[tuple[str, str]]:
-        """Undirected pairs -- keep only canonical (A,B) where A <= B."""
-        df = _read_similarity_csv(path)
-        seen  = set()
-        pairs = []
-        for a, b in zip(df.iloc[:, 0], df.iloc[:, 1]):
-            a, b = str(a), str(b)
-            key  = (min(a, b), max(a, b))
-            if key not in seen:
-                seen.add(key)
-                pairs.append((a, b))
-        return pairs
-
-    indicated_pairs       = read_pairs(indicated_csv)
-    contraindicated_pairs = read_pairs(contraindicated_csv)
-    similar_pairs         = read_pairs_deduped(similar_csv)
-
-    disease_similar_pairs = []
-    if disease_similar_csv and Path(disease_similar_csv).exists():
-        disease_similar_pairs = read_pairs_deduped(disease_similar_csv)
-
+    indicated_pairs       = _read_pairs(indicated_csv)
+    contraindicated_pairs = _read_pairs(contraindicated_csv)
+    similar_pairs          = _read_pairs_deduped(similar_csv)
+    disease_similar_pairs = (
+        _read_pairs_deduped(disease_similar_csv)
+        if disease_similar_csv and Path(disease_similar_csv).exists() else []
+    )
     return indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs
+
+
+def load_graded_pairs_from_csvs(
+    modifying_csv: str,
+    symptomatic_csv: str,
+    contraindicated_csv: str,
+    similar_csv: str,
+    disease_similar_csv: str | None = None,
+) -> tuple[list, list, list, list, list]:
+    """
+    Read CSVs for the graded (PharmacotherapyDB-style) schema and return
+    (modifying, symptomatic, contraindicated, similar, disease_similar) pairs.
+    Disease-modifying and symptomatic stay as separate directed relations
+    (see rank_relations in run()); contraindication is still expected from
+    a safety source (DrugCentral/FAERS), not PharmacotherapyDB's own NOT
+    category. Reuses the exact same row-parsing/header-detection logic as
+    load_pairs_from_csvs via _read_pairs / _read_pairs_deduped.
+    """
+    modifying_pairs        = _read_pairs(modifying_csv)
+    symptomatic_pairs      = _read_pairs(symptomatic_csv)
+    contraindicated_pairs  = _read_pairs(contraindicated_csv)
+    similar_pairs           = _read_pairs_deduped(similar_csv)
+    disease_similar_pairs = (
+        _read_pairs_deduped(disease_similar_csv)
+        if disease_similar_csv and Path(disease_similar_csv).exists() else []
+    )
+    return modifying_pairs, symptomatic_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs
 
 
 # ---------------------------------------------------------------------------- #
@@ -151,26 +208,16 @@ def load_pairs_from_csvs(
 # ---------------------------------------------------------------------------- #
 
 def build_triples_factory(
-    indicated_pairs: Iterable[tuple[str, str]],
-    contraindicated_pairs: Iterable[tuple[str, str]],
-    similar_pairs: Iterable[tuple[str, str]] | None = None,
-    disease_similar_pairs: Iterable[tuple[str, str]] | None = None, 
+   relation_pairs: dict[str, Iterable[tuple[str, str]]],
 ) -> TriplesFactory:
     """
-    Combine edge lists into a single labeled-triples knowledge graph
-    with up to 3 relation types.
+    Combine any number of (head, tail) edge lists into a single labeled
+    knowledge graph, one relation per dict entry.
     """
     rows = []
-    for drug, disease in indicated_pairs:
-        rows.append((str(drug), INDICATED, str(disease)))
-    for drug, disease in contraindicated_pairs:
-        rows.append((str(drug), CONTRAINDICATED, str(disease)))
-    if similar_pairs:
-        for drugA, drugB in similar_pairs:
-            rows.append((str(drugA), SIMILAR_TO, str(drugB)))
-    if disease_similar_pairs:                                          
-        for d1, d2 in disease_similar_pairs:
-            rows.append((str(d1), DISEASE_SIMILAR_TO, str(d2)))
+    for relation, pairs in relation_pairs.items():
+        for head, tail in pairs:
+            rows.append((str(head), relation, str(tail)))
 
     if not rows:
         raise ValueError("No triples provided.")
@@ -186,7 +233,6 @@ def build_triples_factory(
         print(f"No duplicate triples found ({total_before} total)")
 
     return TriplesFactory.from_labeled_triples(np.array(rows_unique, dtype=str))
-
 
 # ---------------------------------------------------------------------------- #
 # 3. Hyperparameter search
@@ -263,6 +309,17 @@ def best_implicit_model(ModelClass, grid, train_matrix, train_indicated,
     return best_model
 
 
+def build_model_kwargs(model_name: str, embedding_dim: int) -> dict:
+    if model_name == "RGCN":
+        return dict(
+            embedding_dim=embedding_dim,
+            num_layers=3,
+            decomposition="bases",
+            decomposition_kwargs=dict(num_bases=2),
+            edge_dropout=0.5,
+            self_loop_dropout=0.5,
+        )
+    return dict(embedding_dim=embedding_dim)
 # ---------------------------------------------------------------------------- #
 # 4. Train — 80/20 split
 # ---------------------------------------------------------------------------- #
@@ -281,7 +338,7 @@ def train_recommender(
     embedding_dim: int = 64,
     num_epochs: int = 200,
     random_seed: int = 42,
-) -> TrainedRecommender:
+) -> dict[str, TrainedRecommender]:
     """
     Falls back to training on the full graph if the split is not feasible
     (too few triples to guarantee entity/relation coverage in both splits).
@@ -292,7 +349,9 @@ def train_recommender(
             training=tf,
             testing=tf,
             model=model_name,
-            model_kwargs=dict(embedding_dim=embedding_dim),
+            model_kwargs=build_model_kwargs(model_name, embedding_dim),
+            optimizer="Adam",
+            optimizer_kwargs=dict(lr=1e-3),
             training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False, batch_size=1024),
             evaluation_kwargs=dict(use_tqdm=False),
             random_seed=random_seed,
@@ -350,10 +409,15 @@ K_VALUES = (5, 10)
 def evaluate_per_relation(
     rec: TrainedRecommender,
     disease_ids: list[str] | None = None,
+    relations_to_evaluate: list[str] | None = None,
 ) -> pd.DataFrame:
+    
+    if relations_to_evaluate is None:
+        relations_to_evaluate = [INDICATED, CONTRAINDICATED]  # backward-compatible default
+
     evaluator = RankBasedEvaluator(filtered=True)
     rows = []
-    for relation in (INDICATED, CONTRAINDICATED):
+    for relation in relations_to_evaluate:
         if relation not in rec.full_tf.relation_to_id:
             continue
         rel_id = rec.full_tf.relation_to_id[relation]
@@ -431,10 +495,153 @@ def evaluate_per_relation(
         rows.append(row)
     return pd.DataFrame(rows)
 
-
 # ---------------------------------------------------------------------------- #
 # 6. Leave-one-out
 # ---------------------------------------------------------------------------- #
+
+def leave_one_out_evaluate(
+    tf: TriplesFactory,
+    model_name: list[str] | str = "ComplEx",
+    embedding_dim: int = 64,
+    num_epochs: int = 200,
+    random_seed: int = 42,
+    disease_ids: list[str] | None = None,
+    k_values: tuple = (5, 10),
+    use_veto: bool = True,
+    experiments_name: str = "Full model",  
+    rank_relations: list[str] | None = None,
+) -> pd.DataFrame:
+    """
+    Leave-one-out evaluation:
+    For each drug, hold out one positive (rank-relation) triple, train on
+    the rest, evaluate ranking of the held-out disease.
+    Every drug always appears in training -- no cold start.
+
+    rank_relations: which relations count as "positive" evidence to hold
+    out. Defaults to [INDICATED] for the binary schema; pass
+    [DISEASE_MODIFYING, SYMPTOMATIC] for the graded PharmacotherapyDB schema.
+    Held-out triples are pooled across all rank_relations, but each triple's
+    own relation is tracked and used for re-prediction after training, so a
+    held-out SYMPTOMATIC triple is never scored against an is_indicated (or
+    otherwise wrong) prediction.
+    """
+
+    if isinstance(models, str):
+        models = [models]
+
+    if rank_relations is None:
+        rank_relations = [INDICATED]  # backward-compatible default
+
+    rank_rel_ids = torch.tensor([
+        tf.relation_to_id[r] for r in rank_relations if r in tf.relation_to_id
+    ])
+    if rank_rel_ids.numel() == 0:
+        raise ValueError(
+            f"None of {rank_relations} found in graph relations {list(tf.relation_to_id)}"
+        )
+
+    # get all rank-relation triples (pooled across e.g. DM + SYM)
+    mask = torch.isin(tf.mapped_triples[:, 1], rank_rel_ids)
+    rank_triples = tf.mapped_triples[mask]
+
+    # group by drug
+    drug_to_triples: dict[int, list[int]] = {}
+    for idx, triple in enumerate(rank_triples):
+        drug_id = triple[0].item()
+        drug_to_triples.setdefault(drug_id, []).append(idx)
+
+    # only evaluate drugs with at least 2 positives
+    # (need at least 1 for training, 1 for testing)
+    eval_drug_ids = [
+        drug_id for drug_id, indices in drug_to_triples.items()
+        if len(indices) >= 2
+    ]
+    print(f"Drugs eligible for LOO evaluation: {len(eval_drug_ids)}")
+
+    # decide the held-out triple per drug ONCE, shared across every model
+    rng = np.random.default_rng(random_seed)
+    held_out_by_drug = {
+        drug_id: rank_triples[rng.choice(drug_to_triples[drug_id])]
+        for drug_id in eval_drug_ids
+    }
+
+    contra_available = CONTRAINDICATED in tf.relation_to_id
+    if use_veto and not contra_available:
+        print(f"WARNING: use_veto=True but '{CONTRAINDICATED}' not in graph -- veto disabled for this run.")
+
+    rows = []
+    for model_name in models:
+        print(f"  LOO for model: {model_name}")
+        for drug_id, held_out_triple in held_out_by_drug.items():
+            drug = tf.entity_id_to_label[drug_id]
+            held_out_disease = tf.entity_id_to_label[held_out_triple[2].item()]
+            held_out_relation = tf.relation_id_to_label[held_out_triple[1].item()]
+
+            keep_mask = ~torch.all(tf.mapped_triples == held_out_triple, dim=1)
+            train_tf = tf.clone_and_exchange_triples(mapped_triples=tf.mapped_triples[keep_mask])
+
+            result = pipeline(
+                training=train_tf,
+                testing=train_tf,
+                model=model_name,
+                model_kwargs=build_model_kwargs(model_name, embedding_dim),
+                optimizer="Adam",
+                optimizer_kwargs=dict(lr=1e-3),
+                training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False, batch_size=512),
+                evaluation_kwargs=dict(use_tqdm=False),
+                random_seed=random_seed,
+            )
+
+            pred = predict_target(model=result.model, head=drug, relation=held_out_relation,
+                                   triples_factory=train_tf)
+            df = pred.filter_triples(train_tf).df
+            if disease_ids is not None:
+                df = df[df["tail_label"].isin(disease_ids)]
+            df = df.sort_values("score", ascending=False).reset_index(drop=True)
+
+            if use_veto and contra_available:
+                contra_pred = predict_target(model=result.model, head=drug,
+                                              relation=CONTRAINDICATED, triples_factory=train_tf)
+                contra_df = contra_pred.df.rename(columns={"score": "contra_score"})
+                df = df.merge(contra_df[["tail_label", "contra_score"]], on="tail_label", how="left")
+                rel_id_contra = train_tf.relation_to_id[CONTRAINDICATED]
+                known_contra = train_tf.mapped_triples[train_tf.mapped_triples[:, 1] == rel_id_contra]
+                if known_contra.shape[0] > 0:
+                    scores = result.model.score_hrt(known_contra).detach().numpy().ravel()
+                    veto_thresh = float(np.percentile(scores, 10.0))
+                    df = df[df["contra_score"] < veto_thresh]
+
+            rank_series = df[df["tail_label"] == held_out_disease].index
+            if len(rank_series) == 0:
+                continue
+            rank = rank_series[0] + 1
+
+            row = {
+                "drug": drug,
+                "held_out_disease": held_out_disease,
+                "held_out_relation": held_out_relation,
+                "rank": rank,
+                "model": model_name,
+                "experiment": experiments_name,
+            }
+            for k in k_values:
+                row[f"Hits@{k}"] = 1.0 if rank <= k else 0.0
+            row["MRR"] = 1.0 / rank
+            rows.append(row)
+
+    results_df = pd.DataFrame(rows)
+
+    print("\nLOO Summary (by model):")
+    if not results_df.empty:
+        summary = results_df.groupby("model").agg(
+            n_drugs=("MRR", "size"),
+            MRR_mean=("MRR", "mean"),
+            MRR_std=("MRR", "std"),
+            **{f"Hits@{k}_mean": (f"Hits@{k}", "mean") for k in k_values},
+        ).round(3)
+        print(summary)
+
+    return results_df
 
 
 # ---------------------------------------------------------------------------- #
@@ -495,7 +702,8 @@ def coverage_safe_folds(
 
 def cross_validate(
     tf: TriplesFactory,
-    relations: list[str] = [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO],
+    relations: list[str] | None = None,
+    rank_relations: list[str] | None = None,   # which relations count as "positive" for ALS/BPR & ranking eval
     use_veto: bool = True,
     k: int = 5,
     min_degree: int = 2,
@@ -506,12 +714,20 @@ def cross_validate(
     disease_ids: list[str] | None = None,
     output_dir: Path | None = None,  
     benchmark: bool = False,
-    experiment_name: str = "default",
+    experiments_name: str = "default",
+    include_als: bool = True,
 ) -> pd.DataFrame:
     """
     Train and evaluate across k coverage-safe folds.
     Returns per-relation MRR / Hits@10 as mean ± std across folds.
     """
+
+    if relations is None:
+        relations = [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO]
+    if rank_relations is None:
+        rank_relations = [INDICATED]  # backward-compatible default for binary schema
+
+    rank_set = set(rank_relations)
 
     # Step 1 — filter to requested relations only
     mask = torch.isin(
@@ -541,12 +757,16 @@ def cross_validate(
     for fold_idx, (training_tf, testing_tf) in enumerate(folds):
 
         # --- shared train/test indicated pairs for ALS and BPR ---
+        # NOTE: ALS/BPR only model one binary interaction matrix, so for the
+        # graded schema this pools DISEASE_MODIFYING + SYMPTOMATIC into a
+        # single "positive" signal -- ALS/BPR cannot represent the DM/SYM
+        # distinction the way the KGE models' lexicographic ranking can.
         train_indicated = [(h, t) for h, r, t in
                            filtered.label_triples(training_tf.mapped_triples)
-                           if r == INDICATED]
+                           if r in rank_set]
         test_indicated  = [(h, t) for h, r, t in
                            filtered.label_triples(testing_tf.mapped_triples)
-                           if r == INDICATED]
+                           if r in rank_set]
 
         drug_ids_fold    = sorted(filtered.entity_to_id)
         disease_ids_fold = disease_ids or sorted(filtered.entity_to_id)
@@ -576,11 +796,10 @@ def cross_validate(
                     training=training_tf,
                     testing=testing_tf,
                     model=model_name,
-                    model_kwargs=dict(embedding_dim=embedding_dim),
-                    training_kwargs=dict(num_epochs=num_epochs, 
-                                         use_tqdm=False,
-                                         batch_size=1024,
-                                         ),
+                    model_kwargs=build_model_kwargs(model_name, embedding_dim),
+                    optimizer="Adam",
+                    optimizer_kwargs=dict(lr=1e-3),
+                    training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False, batch_size=1024,),
                     evaluation_kwargs=dict(use_tqdm=False, ),                     
                     random_seed=random_seed + fold_idx,
                 )
@@ -590,13 +809,17 @@ def cross_validate(
                 training_tf=training_tf,
                 testing_tf=testing_tf,
             )
-            fold_metrics = evaluate_per_relation(rec, disease_ids=disease_ids_fold)
+            fold_metrics = evaluate_per_relation(
+                rec, 
+                disease_ids=disease_ids_fold,
+                relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+                )
             fold_metrics["fold"]  = fold_idx
             fold_metrics["model"] = model_name
             fold_metrics["k"] = k 
             fold_metrics["embedding_dim"] = embedding_dim
             fold_metrics["num_epochs"] = num_epochs
-            fold_metrics["experiment"] = experiment_name   # add this line -- use your actual loop variable name
+            fold_metrics["experiment"] = experiments_name   # add this line -- use your actual loop variable name
             per_fold.append(fold_metrics)
             print(f"    {model_name} done")
 
@@ -605,18 +828,25 @@ def cross_validate(
                 _save_incremental(per_fold, output_dir / f"cv_results_incremental_k{k}_dim{embedding_dim}_ep{num_epochs}.csv")
         
         if not benchmark:
-            # --- ALS ---
-            print("    Grid searching ALS...")
-            als = best_implicit_model(AlternatingLeastSquares, ALS_GRID,
-                                    train_matrix, train_indicated,
-                                    drug_idx, disease_ids_fold, random_seed)
+
+            implicit_runs = []
+
+            if include_als:
+                # --- ALS ---
+                print("    Grid searching ALS...")
+                als = best_implicit_model(AlternatingLeastSquares, ALS_GRID,
+                                        train_matrix, train_indicated,
+                                        drug_idx, disease_ids_fold, random_seed)
+                implicit_runs.append(("ALS", als))
+
             # --- BPR ---
             print("    Grid searching BPR...")
             bpr = best_implicit_model(BayesianPersonalizedRanking, BPR_GRID,
                                     train_matrix, train_indicated,
                                     drug_idx, disease_ids_fold, random_seed)
+            implicit_runs.append(("BPR", bpr))
 
-            for model_name, implicit_model in [("ALS", als), ("BPR", bpr)]:
+            for model_name, implicit_model in implicit_runs:
                 mrr_scores, hits_scores = [], []
                 for drug in eval_drugs:
                     if drug not in drug_idx:
@@ -629,10 +859,10 @@ def cross_validate(
                     hits_scores.append(hits)
 
                 row = {
-                    "relation": INDICATED,
+                    "relation": "+".join(sorted(rank_relations)),  # e.g. "is_indicated" or "is_disease_modifying+is_symptomatic"
                     "fold": fold_idx,
                     "model": model_name,
-                    "experiment": experiment_name,
+                    "experiment": experiments_name,
                     "k": k,
                     "embedding_dim": embedding_dim,
                     "num_epochs": num_epochs,
@@ -740,34 +970,49 @@ def recommend_for_drug(
     veto_threshold: float | None = None,
     only_novel: bool = True,
     top_k: int = 10,
+    rank_relations: list[str] | None = None,
 ) -> pd.DataFrame:
     """
-    Rank diseases for a given drug by indication score, vetoing any
+    Rank diseases for a given drug by ranking-relation score(s), vetoing any
     candidate whose contraindication score crosses the threshold.
+
+    rank_relations: which relations to rank by, in priority order. Defaults
+    to [INDICATED] for the binary schema. Pass [DISEASE_MODIFYING, SYMPTOMATIC]
+    for the graded PharmacotherapyDB schema -- candidates are sorted
+    lexicographically (disease-modifying evidence outranks symptomatic
+    evidence) rather than blended into one score.
     """
+    if rank_relations is None:
+        rank_relations = [INDICATED]  # backward-compatible default
+
     if veto_threshold is None:
         veto_threshold = contraindication_threshold(rec)
 
     drug = _normalise_id(drug)  # ensure CHEBI:10023 not CHEBI_10023
-
     if drug not in rec.full_tf.entity_to_id:
         raise ValueError(f"Drug '{drug}' not found in graph. "
-                         f"Known drugs (sample): {list(rec.full_tf.entity_to_id)[:5]}")
-    
-    indicated_pred = predict_target(
-        model=rec.model, head=drug, relation=INDICATED, triples_factory=rec.full_tf
-    )
+                          f"Known drugs (sample): {list(rec.full_tf.entity_to_id)[:5]}")
+
+    # one score column per rank relation -- never blended into a single number
+    score_cols = []
+    merged = None
+    for relation in rank_relations:
+        pred = predict_target(
+            model=rec.model, head=drug, relation=relation, triples_factory=rec.full_tf
+        )
+        df = pred.filter_triples(rec.full_tf).df if only_novel else pred.df
+        score_col = f"{relation}_score"
+        df = df.rename(columns={"score": score_col})[["tail_label", score_col]]
+        score_cols.append(score_col)
+        merged = df if merged is None else merged.merge(df, on="tail_label", how="outer")
+
     contra_pred = predict_target(
         model=rec.model, head=drug, relation=CONTRAINDICATED, triples_factory=rec.full_tf
     )
+    contra_df = contra_pred.filter_triples(rec.full_tf).df if only_novel else contra_pred.df
+    contra_df = contra_df.rename(columns={"score": "contraindicated_score"})
 
-    indicated_df = indicated_pred.filter_triples(rec.full_tf).df if only_novel else indicated_pred.df
-    contra_df    = contra_pred.filter_triples(rec.full_tf).df    if only_novel else contra_pred.df
-
-    indicated_df = indicated_df.rename(columns={"score": "indicated_score"})
-    contra_df    = contra_df.rename(columns={"score": "contraindicated_score"})
-
-    merged = indicated_df.merge(
+    merged = merged.merge(
         contra_df[["tail_label", "contraindicated_score"]], on="tail_label", how="left"
     )
     merged["contraindicated_score"] = merged["contraindicated_score"].fillna(-np.inf)
@@ -777,13 +1022,13 @@ def recommend_for_drug(
 
     merged["vetoed"]      = merged["contraindicated_score"] >= veto_threshold
     merged["recommended"] = ~merged["vetoed"]
-    merged = merged.sort_values("indicated_score", ascending=False)
 
+    merged = merged.sort_values(score_cols, ascending=False)  # lexicographic across rank_relations
     merged = merged.rename(columns={"tail_label": "disease"})
     merged["drug"] = drug
 
     return merged[
-        ["disease", "drug", "indicated_score", "contraindicated_score", "vetoed", "recommended"]
+        ["disease", "drug"] + score_cols + ["contraindicated_score", "vetoed", "recommended"]
     ].head(top_k).reset_index(drop=True)
 
 
@@ -810,6 +1055,25 @@ def run_tag(embedding_dim, num_epochs, k=None):
         tag = f"k{k}_{tag}"
     return tag
 
+def build_experiments(schema: str, skip_experiments: bool, benchmark: bool) -> list[tuple[str, list[str], bool]]:
+    aux = [SIMILAR_TO, DISEASE_SIMILAR_TO]
+    core = [DISEASE_MODIFYING, SYMPTOMATIC, CONTRAINDICATED] if schema == "graded" else [INDICATED, CONTRAINDICATED]
+    indication_only = [DISEASE_MODIFYING, SYMPTOMATIC] if schema == "graded" else [INDICATED]
+
+    full = core + aux
+    if benchmark:
+        return [("Full model", full, True), ("No veto", full, False)]
+    if skip_experiments:
+        return [("Full model", full, True)]
+    return [
+        ("Full model",            full,                                   True),
+        ("No drug similarity",    [r for r in full if r != SIMILAR_TO],        True),
+        ("No disease similarity", [r for r in full if r != DISEASE_SIMILAR_TO], True),
+        ("No contraindication",   indication_only + aux,                        False),
+        ("No veto",               full,                                   False),
+        ("Indication only",       indication_only,                              False),
+    ]
+
 def run(
     indicated_csv: str,
     contraindicated_csv: str,
@@ -823,7 +1087,8 @@ def run(
     cv_k: int = 5,
     output_dir: Path = Path("results"),
     quick: bool = False,
-    benchmark: bool = False,
+    loo: bool = False,
+    benchmark: str | None = None,    # None | "hetionet" | "pharmacotherapydb"
 ) -> TrainedRecommender:
     """
     Full pipeline:
@@ -836,71 +1101,123 @@ def run(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    if benchmark is not None and benchmark not in BENCHMARK_CONFIGS:
+        raise ValueError(f"Unknown benchmark {benchmark!r}; choose from {list(BENCHMARK_CONFIGS)}")
+
+    schema = BENCHMARK_CONFIGS[benchmark]["schema"] if benchmark else "binary"
+
     if benchmark:
-        print("Benchmark mode: using Hetionet CSVs...")
+        print(f"Benchmark mode: using {benchmark} CSVs...")
         input_dir = Path(indicated_csv).parent
-        # indicated 
-        indicated_csv = str(input_dir/"hetionet_indicated.csv")
-        # contraindicated 
-        contraindicated_csv = str(input_dir/"hetionet_contraindicated.csv")                
-        # drug-drug similarity -- compound_sim only
-        similar_csv= str(input_dir / "hetionet_compound_sim.csv")
-
-        # disease-disease similarity -- disease_sim goes to its own file
-        disease_similar_csv =  str(input_dir / "hetionet_disease_sim.csv")
-        
+        cfg = BENCHMARK_CONFIGS[benchmark]["files"]
+        paths = {k: str(input_dir / v) for k, v in cfg.items()}
         print("Done. Proceeding with standard pipeline...")
+    else:
+        paths = dict(
+            indicated_csv=indicated_csv,
+            contraindicated_csv=contraindicated_csv,
+            similar_csv=similar_csv,
+            disease_similar_csv=disease_similar_csv,
+        )
 
+    if schema == "binary":
+        indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
+            paths["indicated_csv"], paths["contraindicated_csv"],
+            paths["similar_csv"], paths.get("disease_similar_csv"),
+        )
+        relation_pairs = {
+            INDICATED: indicated_pairs,
+            CONTRAINDICATED: contraindicated_pairs,
+            SIMILAR_TO: similar_pairs,
+            DISEASE_SIMILAR_TO: disease_similar_pairs or [],
+        }
+        rank_relations = [INDICATED]
+        all_dis_drug_pairs = indicated_pairs + contraindicated_pairs
+    else:  # graded
+        modifying_pairs, symptomatic_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs = load_graded_pairs_from_csvs(
+            paths["modifying_csv"], paths["symptomatic_csv"], paths["contraindicated_csv"],
+            paths["similar_csv"], paths.get("disease_similar_csv"),
+        )
+        relation_pairs = {
+            DISEASE_MODIFYING: modifying_pairs,
+            SYMPTOMATIC: symptomatic_pairs,
+            CONTRAINDICATED: contraindicated_pairs,
+            SIMILAR_TO: similar_pairs,
+            DISEASE_SIMILAR_TO: disease_similar_pairs or [],
+        }
+        rank_relations = [DISEASE_MODIFYING, SYMPTOMATIC]
+        all_dis_drug_pairs = modifying_pairs + symptomatic_pairs + contraindicated_pairs
 
-    # 1. Load
-    indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
-        indicated_csv, contraindicated_csv, similar_csv, disease_similar_csv, 
-    )
-    disease_ids = sorted(set(
-        [d for _, d in indicated_pairs] + [d for _, d in contraindicated_pairs]
-    ))
-    drug_ids = sorted(set(
-        [d for d, _ in indicated_pairs] + [d for d, _ in contraindicated_pairs]
-    ))
-
-    print(f"Indicated pairs:       {len(indicated_pairs)}")
-    print(f"Contraindicated pairs: {len(contraindicated_pairs)}")
-    print(f"Similarity drugs-pairs:      {len(similar_pairs)}")
-    print(f"Similarity disease-pairs:    {len(disease_similar_pairs)}")
-    print(f"Unique drugs:          {len(drug_ids)}")
-    print(f"Unique diseases:       {len(disease_ids)}")
-
-    drug_ids    = sorted({d for d, _ in indicated_pairs} | {d for d, _ in contraindicated_pairs})
-    disease_ids = sorted({dis for _, dis in indicated_pairs} | {dis for _, dis in contraindicated_pairs})
+    drug_ids = sorted({d for d, _ in all_dis_drug_pairs})
+    disease_ids = sorted({dis for _, dis in all_dis_drug_pairs})
     print(f"Unique drugs:    {len(drug_ids)}")
     print(f"Unique diseases: {len(disease_ids)}")
 
     # 2. Build graph
-    tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs)
+    # tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs)
+    tf = build_triples_factory(relation_pairs)
     print(f"\nGraph — entities: {tf.num_entities}, "
           f"relations: {tf.num_relations}, triples: {tf.num_triples}")
+
+    all_experiments = build_experiments(schema, skip_experiments, bool(benchmark))
+    loo_experiments = [e for e in all_experiments if e[0] in ("Full model", "No veto")]
+
+    # -----------------------------------------------------------------------
+    # LOO mode (GPU recommended)
+    # -----------------------------------------------------------------------
+    if loo:
+        print("\n[LOO mode] Leave-one-out evaluation...")
+        loo_all = []
+        for experiments_name, relations, use_veto in loo_experiments:
+            print(f"\n--- LOO Experiment: {experiments_name} ---")
+            loo_df = leave_one_out_evaluate(
+                tf,
+                models=models,                    
+                embedding_dim=embedding_dim,
+                num_epochs=num_epochs,
+                disease_ids=disease_ids,
+                use_veto=use_veto,
+                experiments_name=experiments_name,  
+                rank_relations=rank_relations,
+            )
+            loo_all.append(loo_df)
+
+        loo_results = pd.concat(loo_all, ignore_index=True)
+        loo_results.to_csv(output_dir / "loo_results.csv", index=False)
+        print(f"LOO results saved to {output_dir / 'loo_results.csv'}")
+        return
     
     # -----------------------------------------------------------------------
     # Quick mode
     # -----------------------------------------------------------------------
     if quick:
         print("\n[quick mode] Training single model...")
-        rec = train_recommender(tf, models=['ComplEx'], num_epochs=num_epochs)
+        quick_model = models[0]
+        if len(models) > 1:
+            print(f"  (quick mode trains one model only; using '{quick_model}', ignoring {models[1:]})")
+        recommenders = train_recommender(tf, models=[quick_model], num_epochs=num_epochs)
+        rec = recommenders[quick_model]
 
         print("\nPer-relation metrics:")
-        metrics_df = evaluate_per_relation(rec, disease_ids=disease_ids)
+        metrics_df = evaluate_per_relation(
+            rec, disease_ids=disease_ids,
+            relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+        )
         print(metrics_df.to_string(index=False))
-        metrics_df.to_csv(output_dir / 'kge_metrics_quick.csv', index=False)
+        metrics_df.to_csv(output_dir / f'kge_metrics_quick_{quick_model}.csv', index=False)
 
-        rel_id = tf.relation_to_id[INDICATED]
-        mask = tf.mapped_triples[:, 1] == rel_id
+        rank_rel_ids = [tf.relation_to_id[r] for r in rank_relations if r in tf.relation_to_id]
+        mask = torch.isin(tf.mapped_triples[:, 1], torch.tensor(rank_rel_ids))
         first_drug_id = tf.mapped_triples[mask][0, 0].item()
         drug = tf.entity_id_to_label[first_drug_id]
 
         print(f"\nTop-{top_k} recommendations for {drug}:")
-        recs = recommend_for_drug(rec, drug=drug, candidate_diseases=disease_ids, top_k=top_k)
+        recs = recommend_for_drug(
+            rec, drug=drug, rank_relations=rank_relations,
+            candidate_diseases=disease_ids, top_k=top_k,
+        )
         print(recs.to_string(index=False))
-        recs.to_csv(output_dir / 'kge_recommendations_quick.csv', index=False)
+        recs.to_csv(output_dir / f'kge_recommendations_quick_{quick_model}.csv', index=False)
         return rec
 
     # -----------------------------------------------------------------------
@@ -909,35 +1226,17 @@ def run(
     print(f"\n{'='*60}")
     print(f"{cv_k}-FOLD CROSS-VALIDATION + EXPERIMENTS STUDY")
     print(f"{'='*60}")
-    # Each entry: (experiment_name, relations_to_include, use_contraindication_veto)
-    if benchmark:
-        EXPERIMENTS = [
-            ("Full model", [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO], True),
-            ("No veto",    [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO], False),
-        ]
-    elif skip_experiments:
-        EXPERIMENTS = [
-            ("Full model", [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO], True),
-        ]    
-    else:
-        EXPERIMENTS = [
-            ("Full model",           [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO], True),
-            ("No drug similarity",   [INDICATED, CONTRAINDICATED, DISEASE_SIMILAR_TO],             True),
-            ("No disease similarity",[INDICATED, CONTRAINDICATED, SIMILAR_TO],                     True),
-            ("No contraindication",  [INDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO],                  False),
-            ("No veto",              [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO], False),
-            ("Indication only",      [INDICATED],                                                  False),
-        ]  
-
+   
     all_cv_flat = []
     all_results = []
-    for name, relations, use_veto in EXPERIMENTS:
+    for name, relations, use_veto in all_experiments:
         print(f"DEBUG: about to call cross_validate with output_dir={output_dir!r} (type={type(output_dir)})")   
         print(f"\n--- Experiment: {name} ---")
         try:
             cv_summary = cross_validate(
                 tf,
                 relations=relations,
+                rank_relations=rank_relations,   # [INDICATED] or [DISEASE_MODIFYING, SYMPTOMATIC]
                 use_veto=use_veto,
                 k=cv_k,
                 models=models,
@@ -946,7 +1245,7 @@ def run(
                 disease_ids=disease_ids,
                 output_dir=output_dir,
                 benchmark=benchmark,
-                experiment_name=name,
+                experiments_name=name,
             )
             cv_flat = cv_summary.copy().reset_index()
             all_cv_flat.append(cv_flat)
@@ -957,15 +1256,17 @@ def run(
             print(f"Experiment '{name}' skipped: {e}")
 
 
-    def _build_result_filename(benchmark, models, k, embedding_dim, num_epochs):
+    def _build_result_filename(benchmark, loo, models, k, embedding_dim, num_epochs):
         if benchmark:
             base = "benchmark_results"
+        elif loo:
+            base = "loo_results"
         else:
             base = "experiment_results"
         model_tag = "-".join(sorted(models))
         return f"{base}_{model_tag}_k{k}_dim{embedding_dim}_ep{num_epochs}.csv"
 
-    result_filename = _build_result_filename(benchmark, models, cv_k, embedding_dim, num_epochs)
+    result_filename = _build_result_filename(benchmark, loo, models, cv_k, embedding_dim, num_epochs)
     experiment_path = output_dir / result_filename
 
 
@@ -974,7 +1275,7 @@ def run(
         print(f"\nResults saved to {experiment_path}")
 
     
-    mode = "Benchmark" if benchmark else "Experiment"
+    mode = "Benchmark" if benchmark else "LOO" if loo else "Experiment"
     print(f"{'='*60}")
     print(f"{mode.upper()} RESULTS")
     print(f"\n{'='*60}")
@@ -1014,15 +1315,15 @@ def run(
         print(f"RECOMMENDATIONS (top {top_k})")
         print(f"{'='*60}")
         all_recs = []
+        skipped = []
         for drug in drug_ids:
             try:
                 recs = recommend_for_drug(
-                    rec, drug=drug, candidate_diseases=disease_ids, top_k=top_k
+                    rec, drug=drug, rank_relations=rank_relations,
+                    candidate_diseases=disease_ids, top_k=top_k
                 )
                 recommended = recs[recs["recommended"]]
                 recs["drug"] = drug
-
-                # display-only mapping — never touches the model or IDs stored in CSV
                 recs["disease"] = recs["disease"].map(lambda x: id_to_name.get(x, x))
                 drug_display = id_to_name.get(drug, drug)
 
@@ -1034,12 +1335,19 @@ def run(
                 if not recommended.empty:
                     print(recommended.to_string(index=False))
             except Exception as e:
+                skipped.append((drug, str(e)))
                 print(f"  {drug}: skipped ({e})")
 
-        # save all recommendations
+        if skipped:
+            print(f"\nWARNING: {len(skipped)}/{len(drug_ids)} drugs skipped during recommendation.")
+            if len(skipped) > len(drug_ids) * 0.05:  # >5% skipped is suspicious, not routine
+                print("  This skip rate is high enough to suggest a systematic bug, not isolated data issues:")
+                for drug, err in skipped[:10]:
+                    print(f"    {drug}: {err}")
+
         if all_recs:
-            tag = run_tag(embedding_dim, num_epochs,cv_k)   # no k -- full-graph model, not a fold
-            out_path = output_dir / f"kge_recommendations_{model_name}_{tag}.csv" 
+            tag = run_tag(embedding_dim, num_epochs, cv_k)
+            out_path = output_dir / f"kge_recommendations_{model_name}_{tag}.csv"
             pd.concat(all_recs, ignore_index=True).to_csv(out_path, index=False)
             print(f"\nRecommendations saved to {out_path}")
 
@@ -1061,6 +1369,8 @@ if __name__ == "__main__":
         default=str(Path(__file__).parent / 'results'),
         help='Directory to save experiment results CSV',
     )
+    parser.add_argument('--loo', action='store_true',
+                    help='Leave-one-out evaluation (requires GPU for reasonable runtime)')
     
     parser.add_argument(
         "--skip-experiments",
@@ -1076,12 +1386,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["RotatE"],
-        choices=["ComplEx", "RotatE", "TransE", "DistMult"],
-        help="KGE models to train and compare (default: RotatE)",
+        default=["ComplEx"],
+        choices=["ComplEx", "RotatE", "TransE", "DistMult", "RGCN"],
+        help="KGE models to train and compare (default: ComplEx RotatE TransE DistMult)",
     )
-    parser.add_argument('--benchmark', action='store_true',
-        help='Hetionet benchmark mode: use pre-built Hetionet CSVs from input-dir/benchmark/'
+    parser.add_argument(
+        "--benchmark",
+        nargs="?",              # value is optional
+        const="hetionet",       # what you get if --benchmark is passed with no value
+        default=None,           # what you get if --benchmark is omitted entirely
+        choices=[None, "hetionet", "pharmacotherapydb"],
+        help="Run in benchmark mode. Bare --benchmark defaults to Hetionet "
+            "(backward compatible); pass --benchmark pharmacotherapydb for the "
+            "graded PharmacotherapyDB benchmark. Omit entirely for your own dataset.",
     )
     
     args = parser.parse_args()
@@ -1089,8 +1406,11 @@ if __name__ == "__main__":
     BASE       = Path(args.input_dir)
     OUTPUT_DIR = Path(args.output_dir)
     if args.benchmark:
-        OUTPUT_DIR = OUTPUT_DIR / "benchmark"
+        OUTPUT_DIR = OUTPUT_DIR / "benchmark" / args.benchmark
         INPUT_DIR  = BASE / "benchmark"
+    elif args.loo:
+        OUTPUT_DIR = OUTPUT_DIR / "loo"
+        INPUT_DIR  = BASE / "dataset"
     else:
         OUTPUT_DIR = OUTPUT_DIR / "dataset"
         INPUT_DIR  = BASE / "dataset"       
@@ -1110,5 +1430,6 @@ if __name__ == "__main__":
         cv_k=args.cv_k,
         output_dir=OUTPUT_DIR,
         quick=args.quick,
-        benchmark=args.benchmark,
+        loo=args.loo,
+        benchmark=args.benchmark,   # None | "hetionet" | "pharmacotherapydb"
     )

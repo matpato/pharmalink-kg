@@ -99,12 +99,10 @@ COPY 03_benchmark/          /opt/airflow/dags/benchmark/
 
 RUN chown -R airflow:airflow /opt/airflow/dags/
 
+RUN pip install duckdb --break-system-packages
 # -----------------------------------------------------------------------
 # Install all Python dependencies
 # -----------------------------------------------------------------------
-# All Python dependencies (MedJsonify/NER stack + KG recommender stack +
-# viz extras) are now pinned in a single requirements.txt instead of being
-# split across three separate RUN pip install steps with inconsistent flags.
 COPY requirements.txt /opt/airflow/requirements.txt
 RUN pip install --no-cache-dir -r /opt/airflow/requirements.txt
 
