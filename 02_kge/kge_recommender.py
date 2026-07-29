@@ -7,12 +7,22 @@
 #               are always run:                                               #
 #                 - LOO    -> leave-one-out                                   #
 #                 - 80/20  -> produces the usable TrainedRecommender model    #
-#                 - CV     -> produces robust per-relation MRR / Hits@10      #
+#                 - CV     -> produces robust per-relation MRR / Hits@{5,10}  #
 #                            (mean ± std across folds) for reporting          #
+# Core idea
+# ---------
+# Both relations live in the same multi-relational graph and share entity
+# embeddings for drugs and diseases. The model (TransE / ComplEx / RotatE)
+# learns one scoring function per relation. At inference time we never blend
+# the two scores into a single number -- we use the indication score to RANK
+# candidates, and the contraindication score to VETO them. This mirrors how
+# the underlying clinical evidence actually works: a confident contraindication
+# should exclude a pair regardless of how strong the positive signal is.
 #                                                                             #
 # @date: July 2026                                                            #
-# @version: 1.1                                                               #
+# @version: 2.0                                                               #
 #                                                                             #
+# (author: Matilde Pato & Carolina Pereira)                                   #
 #                                                                             #
 #  python3 kg_recommender.py --output-dir ./my_results                        #
 # Train KGE and evaluate
@@ -59,7 +69,7 @@ logging.getLogger("pykeen.evaluation.evaluator").setLevel(logging.ERROR)
 
 INDICATED       = "is_indicated"
 CONTRAINDICATED = "is_contraindicated"
-SIMILAR_TO         = "is_structurally_similar"   # drug-drug
+DRUG_SIMILAR_TO = "is_structurally_similar"   # drug-drug
 DISEASE_SIMILAR_TO = "is_disease_similar"        # disease-disease
 
 DISEASE_MODIFYING = "is_disease_modifying"
@@ -71,8 +81,17 @@ BENCHMARK_CONFIGS = {
         "files": {
             "indicated_csv": "hetionet_indicated.csv",
             "contraindicated_csv": "hetionet_contraindicated.csv",
-            "similar_csv": "hetionet_compound_sim.csv",
+            "drug_similar_csv": "hetionet_compound_sim.csv",
             "disease_similar_csv": "hetionet_disease_sim.csv",
+        },
+    },
+    "medic": {
+        "schema": "binary",  # is_indicated / is_contraindicated
+        "files": {
+            "indicated_csv": "medic_indicated.csv",
+            "contraindicated_csv": "medic_contraindicated.csv",
+            "drug_similar_csv": "medic_compound_sim.csv",
+            "disease_similar_csv": "medic_disease_sim.csv",
         },
     },
     "pharmacotherapydb": {
@@ -85,15 +104,41 @@ BENCHMARK_CONFIGS = {
             # wired up as contraindicated_csv. Contraindication still has to
             # come from a safety source (DrugCentral/FAERS/Hetionet CcD).
             "contraindicated_csv": "hetionet_contraindicated.csv",  # verified 100% drug+disease overlap with PharmacotherapyDB, 2026-07
-            "similar_csv": "pharmacotherapydb_compound_sim.csv",
+            "drug_similar_csv": "pharmacotherapydb_compound_sim.csv",
             "disease_similar_csv": "pharmacotherapydb_disease_sim.csv",
         },
     },
 }
 
+ROOT_TERMS = {
+    "DOID:4", "DOID_4", # Disease
+    "Orphanet_377788",  # "Disease"
+    "Orphanet_377789",  # "Malformation syndrome"
+    "Orphanet_377790",  # "Biological anomaly"
+    "Orphanet_377791",  # "Morphological anomaly"
+    "Orphanet_377792",  # "Clinical syndrome"
+    "Orphanet_377793",  # "Particular clinical situation in a disease or syndrome"
+}
+
+K_VALUES = (5, 10)
+
 # ---------------------------------------------------------------------------- #
 # 1. Load pairs from medjsonify CSVs
 # ---------------------------------------------------------------------------- #
+
+def remove_root_term(df: pd.DataFrame, disease_col: str = "disease", root_id: str = "DOID:4") -> pd.DataFrame:
+    """
+    Drop any row referencing the Disease Ontology root node (DOID:4).
+    DOID:4 denotes the generic concept of 'disease' and its presence in
+    extracted triples signals a failed normalisation, not a real mapping
+    (see Dataset Statistics, sec:dataset_statistics).
+    """
+    before = len(df)
+    filtered = df[df[disease_col] != root_id].reset_index(drop=True)
+    removed = before - len(filtered)
+    if removed:
+        print(f"Removed {removed} rows referencing root term {root_id}")
+    return filtered
 
 def _read_drug_disease_csv(path: str) -> pd.DataFrame:
     """
@@ -101,12 +146,8 @@ def _read_drug_disease_csv(path: str) -> pd.DataFrame:
     and regardless of whether a relation column is present.
     Returns a DataFrame with exactly two columns: drugs, disease.
     """
-    # peek at the first row to detect header
-    first = pd.read_csv(path, nrows=1, header=None)
-    has_header = isinstance(first.iloc[0, 0], str) and not first.iloc[0, 0].replace("_","").replace(":","").isdigit()
+    df = pd.read_csv(path, header=0)
 
-    df = pd.read_csv(path, header=0 if has_header else None)
-    
     if df.shape[1] == 3:
         df = df.iloc[:, [0, 2]]
 
@@ -117,14 +158,20 @@ def _read_drug_disease_csv(path: str) -> pd.DataFrame:
         )
 
     df.columns = ["drugs", "disease"]
+
+    before = len(df)
+    df = df[~df["disease"].astype(str).isin({"DOID:4", "DOID_4"})].reset_index(drop=True)
+    removed = before - len(df)
+    if removed:
+        print(f"{path}: removed {removed} row(s) referencing DO root term DOID:4")
+
     return df
 
 def _read_similarity_csv(path: str) -> pd.DataFrame:
     """
-    Read a similarity CSV regardless of whether it has a header or not.
-    Returns a DataFrame with exactly two columns: drugsA, drugsB.
-    Primary dataset: [drugsA, drugsB, tanimoto, morgan]  (with header)
-    Hetionet:        [compoundA, compoundB]               (no header)
+    Read CSVs and return (indicated, contraindicated, similar, disease_similar) pairs.
+    All similarity CSVs are expected to have a header row.
+    Similarity pairs are deduplicated -- (A,B) and (B,A) are treated as the same.
     """
     peek = pd.read_csv(path, nrows=1, header=None)
     has_header = isinstance(peek.iloc[0, 0], str) and not peek.iloc[0, 0].replace("_","").replace(":","").isdigit()
@@ -146,41 +193,63 @@ def _read_pairs_deduped(path: str) -> list[tuple[str, str]]:
     df = _read_similarity_csv(path)
     seen  = set()
     pairs = []
+    dropped = 0          
     for a, b in zip(df.iloc[:, 0], df.iloc[:, 1]):
         a, b = str(a), str(b)
+        if a in ROOT_TERMS or b in ROOT_TERMS:
+            dropped += 1
+            continue
         key  = (min(a, b), max(a, b))
         if key not in seen:
             seen.add(key)
             pairs.append((a, b))
+    if dropped:
+        print(f"  {path}: dropped {dropped} row(s) referencing a root term (e.g. DOID:4)")
     return pairs
+
+def load_symmetric_pairs(path: str) -> list[tuple[str, str]]:
+    """
+    Canonical undirected pairs from disk, expanded to both directions
+    for KGE training -- TransE/RotatE need both (A,sim,B) and (B,sim,A)
+    as explicit triples to represent an undirected relation; ComplEx/
+    DistMult tolerate it redundantly. See rationale in disease_similar
+    write-up.
+    """
+    canonical = _read_pairs_deduped(path)
+    return canonical + [(b, a) for a, b in canonical]
 
 
 def load_pairs_from_csvs(
     indicated_csv: str,
     contraindicated_csv: str,
-    similar_csv: str,
+    drug_similar_csv: str,
     disease_similar_csv: str | None = None,
+    symmetrize_similarity: bool = True,
 ) -> tuple[list, list, list, list]:
     """
-    Read CSVs and return (indicated, contraindicated, similar, disease_similar) pairs.
+    Read CSVs and return (indicated, contraindicated, drug_similar, disease_similar) pairs.
     Handles both primary dataset (with header) and Hetionet (no header) formats.
     Similarity pairs are deduplicated -- (A,B) and (B,A) are treated as the same.
     """
     indicated_pairs       = _read_pairs(indicated_csv)
     contraindicated_pairs = _read_pairs(contraindicated_csv)
-    similar_pairs          = _read_pairs_deduped(similar_csv)
+    drug_similar_pairs    = load_symmetric_pairs(drug_similar_csv)
     disease_similar_pairs = (
-        _read_pairs_deduped(disease_similar_csv)
+        load_symmetric_pairs(disease_similar_csv)
         if disease_similar_csv and Path(disease_similar_csv).exists() else []
     )
-    return indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs
+    if symmetrize_similarity:
+        drug_similar_pairs = drug_similar_pairs + [(b, a) for a, b in drug_similar_pairs]
+        disease_similar_pairs = disease_similar_pairs + [(b, a) for a, b in disease_similar_pairs]
+
+    return indicated_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs
 
 
 def load_graded_pairs_from_csvs(
     modifying_csv: str,
     symptomatic_csv: str,
     contraindicated_csv: str,
-    similar_csv: str,
+    drug_similar_csv: str,
     disease_similar_csv: str | None = None,
 ) -> tuple[list, list, list, list, list]:
     """
@@ -190,17 +259,17 @@ def load_graded_pairs_from_csvs(
     (see rank_relations in run()); contraindication is still expected from
     a safety source (DrugCentral/FAERS), not PharmacotherapyDB's own NOT
     category. Reuses the exact same row-parsing/header-detection logic as
-    load_pairs_from_csvs via _read_pairs / _read_pairs_deduped.
+    load_pairs_from_csvs via _read_pairs / load_symmetric_pairs.
     """
     modifying_pairs        = _read_pairs(modifying_csv)
     symptomatic_pairs      = _read_pairs(symptomatic_csv)
     contraindicated_pairs  = _read_pairs(contraindicated_csv)
-    similar_pairs           = _read_pairs_deduped(similar_csv)
+    drug_similar_pairs     = load_symmetric_pairs(drug_similar_csv)
     disease_similar_pairs = (
-        _read_pairs_deduped(disease_similar_csv)
+        load_symmetric_pairs(disease_similar_csv)
         if disease_similar_csv and Path(disease_similar_csv).exists() else []
     )
-    return modifying_pairs, symptomatic_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs
+    return modifying_pairs, symptomatic_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs
 
 
 # ---------------------------------------------------------------------------- #
@@ -320,6 +389,7 @@ def build_model_kwargs(model_name: str, embedding_dim: int) -> dict:
             self_loop_dropout=0.5,
         )
     return dict(embedding_dim=embedding_dim)
+
 # ---------------------------------------------------------------------------- #
 # 4. Train — 80/20 split
 # ---------------------------------------------------------------------------- #
@@ -404,7 +474,6 @@ def precision_recall_ndcg_at_k(predicted: list[str], relevant: set[str], k: int)
     ndcg = dcg / idcg if idcg > 0 else 0.0
     return precision, recall, ndcg
 
-K_VALUES = (5, 10)
 
 def evaluate_per_relation(
     rec: TrainedRecommender,
@@ -448,6 +517,7 @@ def evaluate_per_relation(
             "relation": relation,
             "n_test":   int(relation_triples.shape[0]),
             "MRR":      result.get_metric("both.realistic.inverse_harmonic_mean_rank"),
+            "Hits@5":   result.get_metric("both.realistic.hits_at_5"),
             "Hits@10":  result.get_metric("both.realistic.hits_at_10"),
             "AMRI":     result.get_metric("both.realistic.adjusted_arithmetic_mean_rank_index"),
             "Z-MRR":    result.get_metric("both.realistic.z_inverse_harmonic_mean_rank"),
@@ -493,6 +563,119 @@ def evaluate_per_relation(
                 row[f"NDCG@{k}"] = round(np.mean(n_scores), 3)
 
         rows.append(row)
+    return pd.DataFrame(rows)
+
+# ---------------------------------------------------------------------------- #
+# 5b. Evaluate per relation, stratified by disease degree (sparse vs dense)
+# ---------------------------------------------------------------------------- #
+
+def evaluate_by_disease_degree(
+    rec: TrainedRecommender,
+    disease_ids: list[str],
+    degree_threshold: int | None = None,
+    signal_relations: list[str] | None = None,
+    relations_to_evaluate: list[str] | None = None,
+) -> pd.DataFrame:
+    """
+    Per-relation MRR/Hits@10, split into "sparse" vs "dense" diseases, to
+    check whether an auxiliary relation (e.g. disease similarity) helps
+    low-degree diseases and hurts high-degree ones -- a dilution effect --
+    rather than being uniformly harmful across the board.
+
+    disease_ids: same list already threaded through evaluate_per_relation
+    elsewhere in this file. Required explicitly here (rather than inferring
+    "disease" from tail position) since the graded schema's rank_relations
+    can differ in shape from the binary schema's.
+
+    signal_relations: which relations count toward degree. Defaults to
+    [INDICATED, CONTRAINDICATED] -- auxiliary similarity edges never count
+    toward "dense" here, regardless of which experiment (relations= subset)
+    produced rec.full_tf. Pass rank_relations + [CONTRAINDICATED] explicitly
+    if calling this for the graded schema.
+
+    NOTE on cross-experiment comparability: rec.full_tf is cross_validate()'s
+    per-experiment `filtered` graph (see filter_min_degree there), and that
+    filtering counts degree from EVERY relation present in the experiment's
+    ablated graph, not just signal_relations -- so a disease can survive
+    filtering in "Full model" partly on the strength of its disease-similarity
+    edges, and be dropped once those edges are removed in "No disease
+    similarity". The sparse/dense buckets computed here are internally
+    consistent within one experiment, but the exact disease set being
+    stratified isn't guaranteed identical between the two experiments you're
+    comparing -- worth spot-checking n_test / disease counts printed below
+    before reading too much into small differences.
+
+    degree_threshold: diseases with degree < threshold are "sparse", >=
+    threshold are "dense". Defaults to the median degree across disease_ids
+    actually present in this fold's graph.
+    """
+    if signal_relations is None:
+        signal_relations = [INDICATED, CONTRAINDICATED]
+    if relations_to_evaluate is None:
+        relations_to_evaluate = signal_relations
+
+    tf = rec.full_tf
+    signal_ids = torch.tensor([
+        tf.relation_to_id[r] for r in signal_relations if r in tf.relation_to_id
+    ])
+    if signal_ids.numel() == 0:
+        print("  WARNING: none of signal_relations are in this fold's graph -- skipping degree stratification.")
+        return pd.DataFrame(columns=["relation", "disease_degree", "n_test", "MRR", "Hits@10"])
+
+    triples = tf.mapped_triples
+    signal_mask = torch.isin(triples[:, 1], signal_ids)
+    signal_triples = triples[signal_mask]
+    heads, tails = signal_triples[:, 0], signal_triples[:, 2]
+    degree_all = torch.bincount(torch.cat([heads, tails]), minlength=tf.num_entities)
+
+    disease_entity_ids = torch.tensor([
+        tf.entity_to_id[d] for d in disease_ids if d in tf.entity_to_id
+    ], dtype=torch.long)
+    if disease_entity_ids.numel() == 0:
+        print("  WARNING: none of the given disease_ids are present in this fold's graph -- skipping degree stratification.")
+        return pd.DataFrame(columns=["relation", "disease_degree", "n_test", "MRR", "Hits@10"])
+
+    disease_degrees = degree_all[disease_entity_ids]
+    if degree_threshold is None:
+        degree_threshold = int(disease_degrees.median().item())
+
+    sparse_ids = disease_entity_ids[disease_degrees < degree_threshold]
+    dense_ids = disease_entity_ids[disease_degrees >= degree_threshold]
+    print(f"  disease degree split (threshold={degree_threshold}): "
+          f"{sparse_ids.numel()} sparse, {dense_ids.numel()} dense "
+          f"(of {disease_entity_ids.numel()} diseases scoreable in this fold)")
+
+    evaluator = RankBasedEvaluator(filtered=True)
+    rows = []
+    for relation in relations_to_evaluate:
+        if relation not in tf.relation_to_id:
+            continue
+        rel_id = tf.relation_to_id[relation]
+        rel_mask = rec.testing_tf.mapped_triples[:, 1] == rel_id
+        for label, id_set in (("sparse", sparse_ids), ("dense", dense_ids)):
+            if id_set.numel() == 0:
+                continue
+            bucket_mask = torch.isin(rec.testing_tf.mapped_triples[:, 2], id_set)
+            subset = rec.testing_tf.mapped_triples[rel_mask & bucket_mask]
+            if subset.shape[0] == 0:
+                continue
+            result = evaluator.evaluate(
+                model=rec.model,
+                mapped_triples=subset,
+                restrict_relations_to=[rel_id],
+                restrict_entities_to=disease_entity_ids,
+                additional_filter_triples=[rec.training_tf.mapped_triples],
+                targets=("tail",),
+                do_time_consuming_checks=False,
+                use_tqdm=False,
+            )
+            rows.append({
+                "relation": relation,
+                "disease_degree": label,
+                "n_test": int(subset.shape[0]),
+                "MRR": result.get_metric("both.realistic.inverse_harmonic_mean_rank"),
+                "Hits@10": result.get_metric("both.realistic.hits_at_10"),
+            })
     return pd.DataFrame(rows)
 
 # ---------------------------------------------------------------------------- #
@@ -716,14 +899,25 @@ def cross_validate(
     benchmark: bool = False,
     experiments_name: str = "default",
     include_als: bool = True,
+    degree_stratify: bool = False,
+    degree_threshold: int | None = None,
 ) -> pd.DataFrame:
     """
     Train and evaluate across k coverage-safe folds.
-    Returns per-relation MRR / Hits@10 as mean ± std across folds.
+    Returns per-relation MRR / Hits@{5,10} as mean ± std across folds.
+
+    degree_stratify: if True, also evaluates each fold's already-trained
+    model split by disease degree (sparse/dense -- see
+    evaluate_by_disease_degree docstring) and writes the results to
+    output_dir as a side CSV (cv_degree_results_incremental_...). Adds no
+    extra training -- reuses the same `rec` already trained for the normal
+    per-relation evaluation below. Requires output_dir to actually be
+    written anywhere; if output_dir is None, results are computed and
+    printed but not saved.
     """
 
     if relations is None:
-        relations = [INDICATED, CONTRAINDICATED, SIMILAR_TO, DISEASE_SIMILAR_TO]
+        relations = [INDICATED, CONTRAINDICATED, DRUG_SIMILAR_TO, DISEASE_SIMILAR_TO]
     if rank_relations is None:
         rank_relations = [INDICATED]  # backward-compatible default for binary schema
 
@@ -753,6 +947,7 @@ def cross_validate(
     # Step 3 — everything else unchanged, uses filtered which is now experiment-aware
     folds = coverage_safe_folds(filtered, k=k, random_state=random_seed)
     per_fold = []
+    per_fold_degree = []
 
     for fold_idx, (training_tf, testing_tf) in enumerate(folds):
 
@@ -826,6 +1021,30 @@ def cross_validate(
             # save after each fold/model
             if output_dir is not None:
                 _save_incremental(per_fold, output_dir / f"cv_results_incremental_k{k}_dim{embedding_dim}_ep{num_epochs}.csv")
+
+            # --- optional: same trained `rec`, split by disease degree instead
+            # of pooled -- no extra training, just an extra evaluator.evaluate() call ---
+            if degree_stratify:
+                degree_metrics = evaluate_by_disease_degree(
+                    rec,
+                    disease_ids=disease_ids_fold,
+                    degree_threshold=degree_threshold,
+                    signal_relations=rank_relations + [CONTRAINDICATED],
+                    relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+                )
+                if not degree_metrics.empty:
+                    degree_metrics["fold"] = fold_idx
+                    degree_metrics["model"] = model_name
+                    degree_metrics["k"] = k
+                    degree_metrics["embedding_dim"] = embedding_dim
+                    degree_metrics["num_epochs"] = num_epochs
+                    degree_metrics["experiment"] = experiments_name
+                    per_fold_degree.append(degree_metrics)
+                    if output_dir is not None:
+                        _save_degree_incremental(
+                            per_fold_degree,
+                            output_dir / f"cv_degree_results_incremental_k{k}_dim{embedding_dim}_ep{num_epochs}.csv",
+                        )
         
         if not benchmark:
 
@@ -847,16 +1066,21 @@ def cross_validate(
             implicit_runs.append(("BPR", bpr))
 
             for model_name, implicit_model in implicit_runs:
-                mrr_scores, hits_scores = [], []
+                mrr_scores, hits10_scores, hits5_scores = [], [], []
                 for drug in eval_drugs:
                     if drug not in drug_idx:
                         continue
-                    mrr, hits = implicit_mrr_hits(
+                    mrr, hits10 = implicit_mrr_hits(
                         implicit_model, drug, test_relevant[drug],
                         disease_ids_fold, train_matrix, drug_idx, disease_idx, k=10
                     )
+                    _, hits5 = implicit_mrr_hits(
+                        implicit_model, drug, test_relevant[drug],
+                        disease_ids_fold, train_matrix, drug_idx, disease_idx, k=5
+                    )
                     mrr_scores.append(mrr)
-                    hits_scores.append(hits)
+                    hits10_scores.append(hits10)
+                    hits5_scores.append(hits5)
 
                 row = {
                     "relation": "+".join(sorted(rank_relations)),  # e.g. "is_indicated" or "is_disease_modifying+is_symptomatic"
@@ -867,7 +1091,8 @@ def cross_validate(
                     "embedding_dim": embedding_dim,
                     "num_epochs": num_epochs,
                     "MRR":     round(np.mean(mrr_scores), 3),
-                    "Hits@10": round(np.mean(hits_scores), 3),
+                    "Hits@5":  round(np.mean(hits5_scores), 3),
+                    "Hits@10": round(np.mean(hits10_scores), 3),
                     "AMRI":    float("nan"),
                     "Z-MRR":   float("nan"),
                 }
@@ -903,7 +1128,7 @@ def cross_validate(
     all_folds = pd.concat(per_fold, ignore_index=True)
     summary = (
         all_folds.groupby(["experiment", "model", "relation"])[
-            ["MRR", "Hits@10", "P@5", "R@5", "NDCG@5", "P@10", "R@10", "NDCG@10"]
+            ["MRR", "Hits@5", "Hits@10", "P@5", "R@5", "NDCG@5", "P@10", "R@10", "NDCG@10"]
         ]
         .agg(["mean", "std"])
         .round(3)
@@ -937,6 +1162,36 @@ def _save_incremental(per_fold: list, path: Path) -> None:
         merged.to_csv(path, index=False)
     except Exception as e:
         print(f"  Warning: failed to save incremental results: {e}")
+
+
+def _save_degree_incremental(per_fold_degree: list, path: Path) -> None:
+    """
+    Same pattern as _save_incremental, but the dedup key includes
+    disease_degree -- otherwise the sparse and dense rows for the same
+    (experiment, model, k, dim, epochs, fold, relation) would collide and
+    drop_duplicates(keep="last") would silently discard one of them.
+    """
+    try:
+        df = pd.concat(per_fold_degree, ignore_index=True)
+
+        if path.exists():
+            existing = pd.read_csv(path)
+            key_cols = ["experiment", "model", "k", "embedding_dim", "num_epochs",
+                        "fold", "relation", "disease_degree"]
+            merged = pd.concat([existing, df], ignore_index=True)
+            merged = merged.drop_duplicates(subset=key_cols, keep="last")
+        else:
+            merged = df
+
+        id_cols = ["experiment", "model", "k", "embedding_dim", "num_epochs",
+                   "fold", "relation", "disease_degree"]
+        id_cols = [c for c in id_cols if c in merged.columns]
+        other_cols = [c for c in merged.columns if c not in id_cols]
+        merged = merged[id_cols + other_cols]
+
+        merged.to_csv(path, index=False)
+    except Exception as e:
+        print(f"  Warning: failed to save incremental degree results: {e}")
 
 
 # ---------------------------------------------------------------------------- #
@@ -1034,15 +1289,17 @@ def recommend_for_drug(
 
 def _normalise_id(entity_id: str) -> str:
     """
-    Normalise underscore separator to colon for known namespaces:
-      CHEBI_10023  ->  CHEBI:10023
-      DOID_1920    ->  DOID:1920
-      DB00997      ->  DB00997      (unchanged)
+    Canonical internal form: underscore-separated, matching graph node keys.
+      CHEBI:135901  -> CHEBI_135901
+      DOID:2449     -> DOID_2449
+      MONDO:0003837 -> MONDO_0003837   
+      RXCUI:151293  -> RXCUI_151293
+      DB00997       -> DB00997         (unchanged, no prefix separator)
     """
     entity_id = entity_id.strip()
-    for prefix in ("CHEBI_", "DOID_"):
+    for prefix in ("CHEBI:", "DOID:", "MONDO:", "ORPHANET:", "ORPHA:", "RXCUI:"):
         if entity_id.startswith(prefix):
-            return entity_id.replace("_", ":", 1)
+            return entity_id.replace(":", "_", 1)
     return entity_id
 
 # ---------------------------------------------------------------------------- #
@@ -1056,7 +1313,7 @@ def run_tag(embedding_dim, num_epochs, k=None):
     return tag
 
 def build_experiments(schema: str, skip_experiments: bool, benchmark: bool) -> list[tuple[str, list[str], bool]]:
-    aux = [SIMILAR_TO, DISEASE_SIMILAR_TO]
+    aux = [DRUG_SIMILAR_TO, DISEASE_SIMILAR_TO]
     core = [DISEASE_MODIFYING, SYMPTOMATIC, CONTRAINDICATED] if schema == "graded" else [INDICATED, CONTRAINDICATED]
     indication_only = [DISEASE_MODIFYING, SYMPTOMATIC] if schema == "graded" else [INDICATED]
 
@@ -1067,7 +1324,7 @@ def build_experiments(schema: str, skip_experiments: bool, benchmark: bool) -> l
         return [("Full model", full, True)]
     return [
         ("Full model",            full,                                   True),
-        ("No drug similarity",    [r for r in full if r != SIMILAR_TO],        True),
+        ("No drug similarity",    [r for r in full if r != DRUG_SIMILAR_TO],        True),
         ("No disease similarity", [r for r in full if r != DISEASE_SIMILAR_TO], True),
         ("No contraindication",   indication_only + aux,                        False),
         ("No veto",               full,                                   False),
@@ -1077,7 +1334,7 @@ def build_experiments(schema: str, skip_experiments: bool, benchmark: bool) -> l
 def run(
     indicated_csv: str,
     contraindicated_csv: str,
-    similar_csv: str,
+    drug_similar_csv: str,
     disease_similar_csv: str | None = None,
     models: list[str] = ["ComplEx"], 
     skip_experiments: bool = False,
@@ -1088,7 +1345,9 @@ def run(
     output_dir: Path = Path("results"),
     quick: bool = False,
     loo: bool = False,
-    benchmark: str | None = None,    # None | "hetionet" | "pharmacotherapydb"
+    benchmark: str | None = None,    # None | "hetionet" | "medic" | "pharmacotherapydb"
+    degree_stratify: bool = False,
+    degree_threshold: int | None = None,
 ) -> TrainedRecommender:
     """
     Full pipeline:
@@ -1116,33 +1375,33 @@ def run(
         paths = dict(
             indicated_csv=indicated_csv,
             contraindicated_csv=contraindicated_csv,
-            similar_csv=similar_csv,
+            drug_similar_csv=drug_similar_csv,
             disease_similar_csv=disease_similar_csv,
         )
 
     if schema == "binary":
-        indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
+        indicated_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
             paths["indicated_csv"], paths["contraindicated_csv"],
-            paths["similar_csv"], paths.get("disease_similar_csv"),
+            paths["drug_similar_csv"], paths.get("disease_similar_csv"),
         )
         relation_pairs = {
             INDICATED: indicated_pairs,
             CONTRAINDICATED: contraindicated_pairs,
-            SIMILAR_TO: similar_pairs,
+            DRUG_SIMILAR_TO: drug_similar_pairs,
             DISEASE_SIMILAR_TO: disease_similar_pairs or [],
         }
         rank_relations = [INDICATED]
         all_dis_drug_pairs = indicated_pairs + contraindicated_pairs
     else:  # graded
-        modifying_pairs, symptomatic_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs = load_graded_pairs_from_csvs(
+        modifying_pairs, symptomatic_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs = load_graded_pairs_from_csvs(
             paths["modifying_csv"], paths["symptomatic_csv"], paths["contraindicated_csv"],
-            paths["similar_csv"], paths.get("disease_similar_csv"),
+            paths["drug_similar_csv"], paths.get("disease_similar_csv"),
         )
         relation_pairs = {
             DISEASE_MODIFYING: modifying_pairs,
             SYMPTOMATIC: symptomatic_pairs,
             CONTRAINDICATED: contraindicated_pairs,
-            SIMILAR_TO: similar_pairs,
+            DRUG_SIMILAR_TO: drug_similar_pairs,
             DISEASE_SIMILAR_TO: disease_similar_pairs or [],
         }
         rank_relations = [DISEASE_MODIFYING, SYMPTOMATIC]
@@ -1154,7 +1413,7 @@ def run(
     print(f"Unique diseases: {len(disease_ids)}")
 
     # 2. Build graph
-    # tf = build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs, disease_similar_pairs)
+    # tf = build_triples_factory(indicated_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs)
     tf = build_triples_factory(relation_pairs)
     print(f"\nGraph — entities: {tf.num_entities}, "
           f"relations: {tf.num_relations}, triples: {tf.num_triples}")
@@ -1246,6 +1505,8 @@ def run(
                 output_dir=output_dir,
                 benchmark=benchmark,
                 experiments_name=name,
+                degree_stratify=degree_stratify,
+                degree_threshold=degree_threshold,
             )
             cv_flat = cv_summary.copy().reset_index()
             all_cv_flat.append(cv_flat)
@@ -1362,7 +1623,7 @@ if __name__ == "__main__":
     parser.add_argument(
         '--input-dir',
         default=str(Path(__file__).parent.parent.parent / 'MedJsonify' / '04_database' / 'output'),
-        help='Directory containing indicated.csv, contraindicated.csv, similar.csv, and disease_similar.csv',
+        help='Directory containing indicated.csv, contraindicated.csv, drug_similar.csv, and disease_similar.csv',
     )
     parser.add_argument(
         '--output-dir',
@@ -1395,10 +1656,24 @@ if __name__ == "__main__":
         nargs="?",              # value is optional
         const="hetionet",       # what you get if --benchmark is passed with no value
         default=None,           # what you get if --benchmark is omitted entirely
-        choices=[None, "hetionet", "pharmacotherapydb"],
+        choices=[None, "hetionet", "medic", "pharmacotherapydb"],
         help="Run in benchmark mode. Bare --benchmark defaults to Hetionet "
             "(backward compatible); pass --benchmark pharmacotherapydb for the "
             "graded PharmacotherapyDB benchmark. Omit entirely for your own dataset.",
+    )
+    parser.add_argument(
+        "--degree-stratify",
+        action="store_true",
+        help="Also evaluate each experiment split by disease degree (sparse/dense), "
+             "using the already-trained model per fold -- no extra training cost. "
+             "Written to cv_degree_results_incremental_*.csv in --output-dir.",
+    )
+    parser.add_argument(
+        "--degree-threshold",
+        type=int,
+        default=None,
+        help="Diseases with degree below this are 'sparse', at/above are 'dense'. "
+             "Defaults to the median disease degree per fold if not given.",
     )
     
     args = parser.parse_args()
@@ -1420,7 +1695,7 @@ if __name__ == "__main__":
     run(
         indicated_csv=str(INPUT_DIR / 'indicated.csv'),
         contraindicated_csv=str(INPUT_DIR / 'contraindicated.csv'),
-        similar_csv=str(INPUT_DIR / 'similar.csv'),
+        drug_similar_csv=str(INPUT_DIR / 'drug_similar.csv'),
         disease_similar_csv=str(INPUT_DIR / 'disease_similar.csv'),
         models=args.models,
         skip_experiments=args.skip_experiments,
@@ -1432,4 +1707,6 @@ if __name__ == "__main__":
         quick=args.quick,
         loo=args.loo,
         benchmark=args.benchmark,   # None | "hetionet" | "pharmacotherapydb"
+        degree_stratify=args.degree_stratify,
+        degree_threshold=args.degree_threshold,
     )

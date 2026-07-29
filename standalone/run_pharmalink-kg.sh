@@ -7,11 +7,11 @@ set -e
 PHARMALINK=$(dirname $(dirname $(realpath $0)))
 INPUT=$PHARMALINK/standalone/input
 OUTPUT=$PHARMALINK/standalone/output
-
-mkdir -p $INPUT $OUTPUT
+ONTOLOGIES=$PHARMALINK/standalone/ontologies
+mkdir -p $INPUT $OUTPUT $ONTOLOGIES
 
 # Directory structure required:
-#   $INPUT/dataset/indicated.csv, contraindicated.csv, similar.csv, disease_similar.csv
+#   $INPUT/dataset/indicated.csv, contraindicated.csv, disease_similar.csv, disease_similar.csv
 #   $INPUT/benchmark/hetionet_indicated.csv, hetionet_contraindicated.csv, hetionet_compound_sim.csv, hetionet_disease_sim.csv
 
 
@@ -35,6 +35,7 @@ LOO=false
 DISEASE_THRESHOLD=""
 OBO_URL=""
 OBO_FILE=""
+ORDO_URL=""
 PLOT_MODE=""
 PLOT_MODEL=""
 N_DISEASES=""
@@ -44,7 +45,8 @@ DISEASE=""
 MIN_DRUGS=""
 MAX_PLOTS=""
 BOXPLOT_CSV=""
-
+DEGREE_STRATIFY_FLAG=""
+DEGREE_THRESHOLD_FLAG=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -99,6 +101,12 @@ while [[ $# -gt 0 ]]; do
             SKIP_EXPERIMENTS="true"
             shift
             ;;    
+        --degree-stratify)
+            DEGREE_STRATIFY_FLAG="--degree-stratify"
+            shift ;;
+        --degree-threshold)
+            DEGREE_THRESHOLD_FLAG="--degree-threshold $2"
+            shift 2 ;;        
         --disease-threshold)
             DISEASE_THRESHOLD="--threshold $2"
             shift 2 ;;
@@ -107,6 +115,9 @@ while [[ $# -gt 0 ]]; do
             shift 2 ;;
         --obo-file)
             OBO_FILE="--obo-file $2"
+            shift 2 ;;
+        --ontology-ordo-url)
+            ORDO_URL="--ordo-url $2"
             shift 2 ;;
         --plot-mode)
             PLOT_MODE="$2"
@@ -180,10 +191,10 @@ if [ "$FROM_MEDJSONIFY" == "1" ]; then
   echo "Copying inputs from MedJsonify..."
   cp $MEDJSONIFY/04_database/output/indicated.csv $INPUT/dataset/
   cp $MEDJSONIFY/04_database/output/contraindicated.csv $INPUT/dataset/
-  # copy similar.csv if it exists
-  if [ -f "$MEDJSONIFY/04_database/output/similar.csv" ]; then
-    cp $MEDJSONIFY/04_database/output/similar.csv $INPUT/dataset/
-    echo "Copied similar.csv too."
+  # copy drug_similar.csv if it exists
+  if [ -f "$MEDJSONIFY/04_database/output/drug_similar.csv" ]; then
+    cp $MEDJSONIFY/04_database/output/drug_similar.csv $INPUT/dataset/
+    echo "Copied drug_similar.csv too."
   fi
   echo "Done."
 fi
@@ -221,6 +232,7 @@ echo "Epochs: ${EPOCHS/--epochs /}"
 echo "Embedding dim: ${EMBEDDING_DIM/--embedding-dim /}"
 echo "DEBUG: EPOCHS='$EPOCHS' EMBEDDING_DIM='$EMBEDDING_DIM'" >&2
 echo "CV-K: ${CV_K_VALUE:-default}"
+echo "DEBUG: DEGREE_STRATIFY_FLAG='${DEGREE_STRATIFY_FLAG}' DEGREE_THRESHOLD_FLAG='${DEGREE_THRESHOLD_FLAG}'"
 echo "LOO: ${LOO:-false}"
 echo "Models: ${MODEL/--models /}"
 echo "Quick: ${QUICK:-no}"
@@ -235,7 +247,7 @@ echo "========================================"
 # -----------------------------------------------------------------------
 for f in indicated.csv contraindicated.csv; do
   if [ ! -f "$INPUT/dataset/$f" ]; then
-    echo "ERROR: $f not found in $INPUT"
+    echo "ERROR: $f not found in $INPUT/dataset"
     echo ""
     echo "Either:"
     echo "  1. Run with --from-medjsonify to copy from MedJsonify"
@@ -263,10 +275,13 @@ sudo chmod -R 755 $PHARMALINK/03_benchmark
 sudo chmod -R 755 $PHARMALINK/04_plots
 sudo chmod -R 777 $INPUT
 sudo chmod -R 777 $OUTPUT
-
+sudo chmod -R 777 $ONTOLOGIES
+EFFECTIVE_ORDO_FILE="--ordo_file /data/ontologies/ordo_orphanet.owl"
+EFFECTIVE_MONDO_FILE="--mondo-file /data/ontologies/mondo.owl"
+EFFECTIVE_HP_FILE="--hp-file /data/ontologies/hp.obo"
 
 # -----------------------------------------------------------------------
-# Step 0: Hetionet benchmark (optional)
+# Step 0: Hetionet / PharmacotherapyDB / MEDIC benchmark (optional)
 # -----------------------------------------------------------------------
 if [ "$STEP" == "all" ] || [ "$STEP" == "0" ]; then
     if [ "$BENCHMARK" == "hetionet" ]; then
@@ -292,6 +307,25 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "0" ]; then
             --indications-filename pharmacotherapydb_indications.tsv \
             --output-dir /data/benchmark
         echo "PharmacotherapyDB CSVs written to $INPUT"
+    elif [ "$BENCHMARK" == "medic" ]; then
+        echo ""
+        echo "Step 0: Building MEDIC benchmark CSVs..."
+        # Raw MEDIC files (Indications List.csv, Contraindications List.csv,
+        # Disease List.csv, medic drug list.csv) are expected under
+        # $INPUT/benchmark/, matching pharmacotherapydb's convention -- same
+        # directory it reads its own raw .tsv from.
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $PHARMALINK/03_benchmark:/opt/airflow/dags/benchmark \
+            pharmalink-kg:latest /opt/airflow/dags/benchmark/build_medic_csv.py \
+            --indications-csv "/data/benchmark/medic/Indications List.csv" \
+            --contraindications-csv "/data/benchmark/medic/Contraindications List.csv" \
+            --diseases-csv "/data/benchmark/medic/Diseases List.csv" \
+            --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
+            --output-dir /data/benchmark
+        echo "MEDIC indicated.csv / contraindicated.csv written to $INPUT/benchmark"
+
 
     else
         echo ""
@@ -309,9 +343,17 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "0b" ]; then
         --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/05_ids:/opt/airflow/dags/ids \
-        pharmalink-kg:latest /opt/airflow/dags/ids/build_final_dataset.py \
+        -v $PHARMALINK/02_kge:/opt/airflow/dags/kge \
+        -v $PHARMALINK/01_similarities:/opt/airflow/dags/01_similarities \
+        -e SIMILARITIES_DIR=/opt/airflow/dags/01_similarities \
+        pharmalink-kg:latest /opt/airflow/dags/kge/build_kg_mapping.py \
         --dataset-dir /data/dataset \
-        --output-dir /data/dataset
+        --drug-similar-csv /data/dataset/drug_similar.csv \
+        --disease-similar-csv /data/dataset/disease_similar.csv \
+        --drugbank-vocab-csv /data/dataset/drugbank_vocabulary.csv \
+        --output-dir  /data/dataset/  
+    echo "Final datasets written to $INPUT/dataset"
+fi
     echo "Final datasets written to $INPUT/dataset"
 fi
 
@@ -324,6 +366,49 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "1" ]; then
         echo ""
         echo "Step 1: skipped -- hetionet compound/disease similarity is built directly in Step 0."
 
+    elif [ "$BENCHMARK" == "medic" ]; then
+        echo ""
+        echo "Step 1: Computing MEDIC drug similarity (offline, from its own SMILES)..."
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
+            pharmalink-kg:latest /opt/airflow/dags/similarities/build_medic_drug_similarity.py \
+            --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
+            --indicated-csv /data/benchmark/medic_indicated.csv \
+            --contraindicated-csv /data/benchmark/medic_contraindicated.csv \
+            --output-dir /data/benchmark \
+            --threshold 0.7
+        echo "MEDIC drug_similar.csv written to $INPUT/benchmark"
+
+        echo ""
+        echo "Step 1b: Computing MEDIC disease similarity (MONDO/DOID/HP-aware)..."
+        sudo docker run --rm \
+            --entrypoint python3 \
+            -v $INPUT:/data \
+            -v $ONTOLOGIES:/data/ontologies \
+            -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
+            pharmalink-kg:latest /opt/airflow/dags/similarities/disease_similarity.py \
+            --indicated-csv       /data/benchmark/medic_indicated.csv \
+            --contraindicated-csv /data/benchmark/medic_contraindicated.csv \
+            --output-dir          /data/benchmark \
+             $DISEASE_THRESHOLD $OBO_URL $EFFECTIVE_OBO_FILE $EFFECTIVE_ORDO_FILE $EFFECTIVE_MONDO_FILE $EFFECTIVE_HP_FILE
+        echo "MEDIC disease_similar.csv written to $INPUT/benchmark"
+
+        # Rename to MEDIC-prefixed names, matching hetionet_*/pharmacotherapydb_*
+        # convention -- both build_medic_drug_similarity.py and
+        # disease_similarity.py write generic drug_similar.csv/
+        # disease_similar.csv, and MEDIC shares $INPUT/benchmark with
+        # pharmacotherapydb's SIM_DIR, so leaving them generically named
+        # risks one benchmark's run silently overwriting the other's output.
+        if [ -f "$INPUT/benchmark/drug_similar.csv" ]; then
+            mv "$INPUT/benchmark/drug_similar.csv" "$INPUT/benchmark/medic_compound_sim.csv"
+            echo "Renamed -> $INPUT/benchmark/medic_compound_sim.csv"
+        fi
+        if [ -f "$INPUT/benchmark/disease_similar.csv" ]; then
+            mv "$INPUT/benchmark/disease_similar.csv" "$INPUT/benchmark/medic_disease_sim.csv"
+            echo "Renamed -> $INPUT/benchmark/medic_disease_sim.csv"
+        fi
     else
         if [ "$BENCHMARK" == "pharmacotherapydb" ]; then
             SIM_DIR="$INPUT/benchmark"
@@ -339,36 +424,32 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "1" ]; then
         fi
 
         echo ""
-        echo "Step 1: Computing structural similarity (ChEBI)..."
+        echo "Step 1: Computing drug and disease similarity ..."
+        mkdir -p "$SIM_DIR"
+        chmod 777 "$SIM_DIR"
         sudo docker run --rm \
             $GPU_FLAG \
             $CUDA_DEVICE \
-            --entrypoint python3 \
+            --entrypoint bash \
             -v $SIM_DIR:/data \
+            -v $ONTOLOGIES:/data/ontologies \
             -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
-            pharmalink-kg:latest /opt/airflow/dags/similarities/structural_similarity.py \
-            --input-dir /data \
-            --output-dir /data
-        echo "similar.csv written to $SIM_DIR"
-
-        echo ""
-        echo "Step 1: Computing disease similarity..."
-        sudo docker run --rm \
-            --entrypoint python3 \
-            -v $SIM_DIR:/data \
-            -v $PHARMALINK/01_similarities:/opt/airflow/dags/similarities \
-            pharmalink-kg:latest /opt/airflow/dags/similarities/disease_similarity.py \
-            --indicated-csv       /data/indicated.csv \
-            --contraindicated-csv /data/contraindicated.csv \
-            --output-dir          /data \
-            $DISEASE_THRESHOLD \
-            $OBO_URL \
-            $OBO_FILE
-        echo "disease_similar.csv written to $SIM_DIR"
+            pharmalink-kg:latest -c "
+                python3 /opt/airflow/dags/similarities/drugs_similarity.py \
+                    --input-dir /data \
+                    --output-dir /data \
+                    --drugbank-vocab-csv /data/drugbank_vocabulary.csv \
+                && python3 /opt/airflow/dags/similarities/disease_similarity.py \
+                    --indicated-csv       /data/indicated.csv \
+                    --contraindicated-csv /data/contraindicated.csv \
+                    --output-dir          /data \
+                    $DISEASE_THRESHOLD $OBO_URL $EFFECTIVE_OBO_FILE
+            "
+        echo "drug_similar.csv and disease_similar.csv written to $SIM_DIR"
 
         if [ "$BENCHMARK" == "pharmacotherapydb" ]; then
-            if [ -f "$SIM_DIR/similar.csv" ]; then
-                mv "$SIM_DIR/similar.csv" "$SIM_DIR/pharmacotherapydb_compound_sim.csv"
+            if [ -f "$SIM_DIR/drug_similar.csv" ]; then
+                mv "$SIM_DIR/drug_similar.csv" "$SIM_DIR/pharmacotherapydb_compound_sim.csv"
                 echo "Renamed -> $SIM_DIR/pharmacotherapydb_compound_sim.csv"
             fi
             if [ -f "$SIM_DIR/disease_similar.csv" ]; then
@@ -383,8 +464,8 @@ fi
 # Step 2: KGE recommender
 # -----------------------------------------------------------------------
 if [ "$STEP" == "all" ] || [ "$STEP" == "2" ]; then
-    if [ ! -f "$INPUT/dataset/similar.csv" ]; then
-        echo "ERROR: similar.csv not found in $INPUT/dataset"
+    if [ ! -f "$INPUT/dataset/drug_similar.csv" ]; then
+        echo "ERROR: drug_similar.csv not found in $INPUT/dataset"
         echo "Run Step 1 first: bash standalone/run.sh --step 1"
         exit 1
     fi
@@ -405,7 +486,17 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "2" ]; then
     if [ "$SKIP_EXPERIMENTS" == "true" ]; then
         SKIP_EXPERIMENTS_FLAG="--skip-experiments"
     fi
+    # boolean flag -- mirrors how $QUICK / $LOO_FLAG / $SKIP_EXPERIMENTS_FLAG are likely built
+    DEGREE_STRATIFY_FLAG=""
+    if [ "$DEGREE_STRATIFY" = "true" ]; then
+        DEGREE_STRATIFY_FLAG="--degree-stratify"
+    fi
 
+    # value flag -- mirrors how $EPOCHS / $CV_K / $EMBEDDING_DIM are likely built
+    DEGREE_THRESHOLD_FLAG=""
+    if [ -n "$DEGREE_THRESHOLD" ]; then
+        DEGREE_THRESHOLD_FLAG="--degree-threshold $DEGREE_THRESHOLD"
+    fi
     echo ""
     echo "Step 2: Training KGE recommender..."
     sudo docker run --rm \
@@ -425,7 +516,9 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "2" ]; then
         $MODEL \
         $BENCHMARK_FLAG \
         $LOO_FLAG \
-        $SKIP_EXPERIMENTS_FLAG
+        $SKIP_EXPERIMENTS_FLAG \
+        $DEGREE_STRATIFY_FLAG \
+        $DEGREE_THRESHOLD_FLAG
 fi
 
 
@@ -443,11 +536,11 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "3" ]; then
 
     DIM_BARE="${EMBEDDING_DIM/--embedding-dim /}"
     EPOCHS_BARE="${EPOCHS/--epochs /}"
-    if [ -z "$DIM_BARE" ] || [ -z "$EPOCHS_BARE" ]; then
-        echo "Error: --embedding-dim and --epochs must be set (matching the step-2 run) to locate the tagged recommendation files." >&2
+    if [ -z "$DIM_BARE" ] || [ -z "$EPOCHS_BARE" ] || [ -z "$CV_K_VALUE" ]; then
+        echo "Error: --embedding-dim, --epochs, and --cv-k must all be set (matching the step-2 run) to locate the tagged recommendation files." >&2
         exit 1
     fi
-    RUN_TAG="dim${DIM_BARE}_ep${EPOCHS_BARE}"
+    RUN_TAG="k${CV_K_VALUE}_dim${DIM_BARE}_ep${EPOCHS_BARE}"
 
     if [ "${PLOT_MODE:-summary}" == "agreement" ]; then
         if [ -n "$PLOT_MODELS" ]; then
@@ -518,7 +611,7 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "3" ]; then
 fi
 
 # -----------------------------------------------------------------------
-# Step 4: Map CHEBI/DOID IDs back to names on the recommendation output
+# Step 4: Map drugs and diseases IDs back to names on the recommendation output
 # -----------------------------------------------------------------------
 if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
     if [ -n "$BENCHMARK" ]; then
@@ -532,9 +625,15 @@ if [ "$STEP" == "all" ] || [ "$STEP" == "4" ]; then
     sudo docker run --rm \
         --entrypoint python3 \
         -v $OUTPUT:/output \
+        -v $INPUT:/data \
+        -v $ONTOLOGIES:/data/ontologies \
         -v $PHARMALINK/05_ids:/opt/airflow/dags/ids \
         pharmalink-kg:latest /opt/airflow/dags/ids/map_ids_to_names.py \
-        --mode api \
+        --drugbank-vocab-csv /data/dataset/drugbank_vocabulary.csv \
+        --mode local \
+        --ontology-dir /data/ontologies \
+        --ordo-owl-cache /data/ontologies/ordo_orphanet.owl \
+        --doid-owl-cache /data/ontologies/doid.owl \
         --input-dir "/output/${RECS_DIR#$OUTPUT/}" \
         --output-dir "/output/${RECS_DIR#$OUTPUT/}_named"
     echo "Name-mapped recommendations written to $RECS_DIR"

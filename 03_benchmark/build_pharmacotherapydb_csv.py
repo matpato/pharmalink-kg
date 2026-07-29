@@ -4,17 +4,17 @@
 # @description: Splits the raw PharmacotherapyDB indications file into the   #
 #               DM / SYM / NOT category CSVs consumed by kge_recommender.py, #
 #               plus a pooled indicated.csv (DM+SYM) so that Step 1's        #
-#               existing structural_similarity.py / disease_similarity.py    #
+#               existing drugs_similar.py / disease_similarity.py    #
 #               can compute similar.csv / disease_similar.csv unmodified.    #
 #                                                                             #
-# Does NOT compute any similarity itself -- structural_similarity.py and     #
+# Does NOT compute any similarity itself -- drugs_similar.py and     #
 # disease_similarity.py already fetch SMILES (CHEBI- and DrugBank-ID aware)  #
 # and compute Tanimoto/Morgan and DOID-Jaccard similarity respectively, so   #
 # duplicating that here would just be a second, untested implementation of   #
 # logic that already exists and already works.                              #
 #                                                                             #
 # IMPORTANT -- pooled indicated.csv is for ID-COLLECTION ONLY.               #
-# structural_similarity.py / disease_similarity.py only use indicated.csv    #
+# drugs_similar.py / disease_similarity.py only use indicated.csv    #
 # to build the universe of drug/disease IDs to compute pairwise similarity   #
 # over -- they never train on it as a relation. kge_recommender.py's graded  #
 # schema keeps reading pharmacotherapydb_dm.csv / pharmacotherapydb_sym.csv  #
@@ -100,7 +100,7 @@ def split_by_category(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """
     Splits into DM / SYM / NOT (drug, disease) pair frames, using
     drugbank_id and doid_id directly -- no ID remapping. Both
-    structural_similarity.py (via its CHEBI/DB branch in _fetch_smiles) and
+    drugs_similar.py (via its CHEBI/DB branch in _fetch_smiles) and
     disease_similarity.py (via normalise(), which already handles
     'DOID:9352' unchanged and 'DOID_9352' -> 'DOID:9352') accept these IDs
     as-is, so no ChEBI pre-mapping step is needed here.
@@ -139,7 +139,7 @@ def write_split_csvs(splits: dict[str, pd.DataFrame], output_dir: Path) -> None:
 def write_pooled_indicated_csv(splits: dict[str, pd.DataFrame], output_dir: Path) -> Path:
     """
     Writes a pooled DM+SYM file as indicated.csv, purely so Step 1's
-    structural_similarity.py / disease_similarity.py -- which hard-expect
+    drugs_similar.py / disease_similarity.py -- which hard-expect
     files named indicated.csv / contraindicated.csv -- can run unmodified
     against this benchmark's drug/disease ID universe. This file is NOT a
     training relation and is not referenced by BENCHMARK_CONFIGS.
