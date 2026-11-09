@@ -19,8 +19,8 @@
 # the underlying clinical evidence actually works: a confident contraindication
 # should exclude a pair regardless of how strong the positive signal is.
 #                                                                             #
-# @date: July 2026                                                            #
-# @version: 2.0                                                               #
+# @date: October 2026                                                         #
+# @version: 2.1                                                               #
 #                                                                             #
 # (author: Matilde Pato & Carolina Pereira)                                   #
 #                                                                             #
@@ -55,6 +55,13 @@ from pykeen.triples.splitting import _get_cover_deterministic
 
 import warnings
 import logging
+import csv as _csv
+import re
+
+# W1 (Oct 2026): header detection fixed. PHARMALINK_LEGACY_HEADER=1 restores the
+# old behaviour (first row of every file always treated as a header), only to
+# reproduce models trained before the fix.
+LEGACY_HEADER = os.environ.get("PHARMALINK_LEGACY_HEADER") == "1"
 
 # suppress PyTorch and PyKEEN CPU warnings
 warnings.filterwarnings("ignore", message=".*pin_memory.*")
@@ -64,29 +71,44 @@ logging.getLogger("torch_max_mem.api").setLevel(logging.ERROR)
 logging.getLogger("pykeen.evaluation.evaluator").setLevel(logging.ERROR)
 
 # ---------------------------------------------------------------------------- #
-# Constants
+# Relation labels -- these strings are what PyKEEN indexes; keep them stable.
 # ---------------------------------------------------------------------------- #
 
-INDICATED       = "is_indicated"
-CONTRAINDICATED = "is_contraindicated"
-DRUG_SIMILAR_TO = "is_structurally_similar"   # drug-drug
-DISEASE_SIMILAR_TO = "is_disease_similar"        # disease-disease
+INDICATED          = "is_indicated"
+CONTRAINDICATED    = "is_contraindicated"
+DRUG_SIMILAR_TO    = "is_structurally_similar"   # drug-drug, auxiliary
+DISEASE_SIMILAR_TO = "is_disease_similar"        # disease-disease, auxiliary
 
 DISEASE_MODIFYING = "is_disease_modifying"
 SYMPTOMATIC = "is_symptomatic"
+# Hetionet CpD (palliates) is mapped to SYMPTOMATIC: Hetionet derived CpD from
+# PharmacotherapyDB's symptomatic label, so the two share one semantics.
 
+AUXILIARY_RELATIONS = frozenset({DRUG_SIMILAR_TO, DISEASE_SIMILAR_TO})
+CLINICAL_RELATIONS  = frozenset({INDICATED, CONTRAINDICATED,
+                                 DISEASE_MODIFYING, SYMPTOMATIC})
+
+# Each relation declares its file and its provenance. Files derived from
+# Hetionet also declare the metaedge they must contain; the loader rejects
+# any mismatch. A dataset has a veto relation only if it carries a native
+# contraindication relation from a safety source.
 BENCHMARK_CONFIGS = {
     "hetionet": {
-        "schema": "binary",  # is_indicated / is_contraindicated
+        "schema": "binary",
+        # Hetionet v1.0 has no contraindication metaedge. Its CpD (palliates)
+        # edges are loaded as is_symptomatic: Hetionet derived CpD from
+        # PharmacotherapyDB's symptomatic label. Evaluated, never used as a veto.
+        "second_relation": SYMPTOMATIC,
         "files": {
-            "indicated_csv": "hetionet_indicated.csv",
-            "contraindicated_csv": "hetionet_contraindicated.csv",
+            "indicated_csv": "hetionet_indicated.csv",              # CtD (treats)
+            "symptomatic_csv": "hetionet_symptomatic.csv",          # CpD (palliates)
             "drug_similar_csv": "hetionet_compound_sim.csv",
             "disease_similar_csv": "hetionet_disease_sim.csv",
         },
     },
     "medic": {
-        "schema": "binary",  # is_indicated / is_contraindicated
+        "schema": "binary",
+        "second_relation": CONTRAINDICATED,
         "files": {
             "indicated_csv": "medic_indicated.csv",
             "contraindicated_csv": "medic_contraindicated.csv",
@@ -95,15 +117,14 @@ BENCHMARK_CONFIGS = {
         },
     },
     "pharmacotherapydb": {
-        "schema": "graded",  # disease_modifying / symptomatic / contraindicated
+        "schema": "graded",  # disease_modifying / symptomatic (no contraindication)
         "files": {
             "modifying_csv": "pharmacotherapydb_dm.csv",
             "symptomatic_csv": "pharmacotherapydb_sym.csv",
-            # PharmacotherapyDB's own `NOT` category is absence-of-benefit,
-            # not harm evidence (see earlier discussion) -- it must NOT be
-            # wired up as contraindicated_csv. Contraindication still has to
-            # come from a safety source (DrugCentral/FAERS/Hetionet CcD).
-            "contraindicated_csv": "hetionet_contraindicated.csv",  # verified 100% drug+disease overlap with PharmacotherapyDB, 2026-07
+            # No contraindication relation. PharmacotherapyDB's NOT category is
+            # absence of benefit, not harm. A Hetionet-derived file was borrowed
+            # here until Oct 2026; it held CpD (palliates) pairs, i.e. this
+            # dataset's own symptomatic pairs, and was removed (W1).
             "drug_similar_csv": "pharmacotherapydb_compound_sim.csv",
             "disease_similar_csv": "pharmacotherapydb_disease_sim.csv",
         },
@@ -140,16 +161,30 @@ def remove_root_term(df: pd.DataFrame, disease_col: str = "disease", root_id: st
         print(f"Removed {removed} rows referencing root term {root_id}")
     return filtered
 
+def _has_header(path: str) -> bool:
+    """A first row is a header if neither of its first two cells contains a
+    digit. Every identifier used here contains one (DB00997, DOID:3312,
+    CHEBI_136007, Orphanet_558); column names do not (drug, disease, diseaseA)."""
+    with open(path, newline="") as f:
+        first = next(_csv.reader(f), [])
+    cells = [c.strip() for c in first[:2]]
+    return bool(cells) and not any(re.search(r"\d", c) for c in cells)
+
+
 def _read_drug_disease_csv(path: str) -> pd.DataFrame:
     """
-    Read a drug-disease CSV regardless of whether it has a header or not,
-    and regardless of whether a relation column is present.
-    Returns a DataFrame with exactly two columns: drugs, disease.
+    Read a drug-disease CSV with or without a header, with or without a
+    relation column. Returns a DataFrame with exactly two columns: drugs, disease.
+    (Before Oct 2026 the first row was always taken as a header, so files
+    without one lost their first pair.)
     """
-    df = pd.read_csv(path, header=0)
+    header = 0 if (LEGACY_HEADER or _has_header(path)) else None
+    df = pd.read_csv(path, header=header)
 
     if df.shape[1] == 3:
         df = df.iloc[:, [0, 2]]
+    elif df.shape[1] > 3:                      # e.g. *_labeled.csv: keep the ID columns
+        df = df.iloc[:, [0, 1]]
 
     if df.shape[1] != 2:
         raise ValueError(
@@ -173,8 +208,11 @@ def _read_similarity_csv(path: str) -> pd.DataFrame:
     All similarity CSVs are expected to have a header row.
     Similarity pairs are deduplicated -- (A,B) and (B,A) are treated as the same.
     """
-    peek = pd.read_csv(path, nrows=1, header=None)
-    has_header = isinstance(peek.iloc[0, 0], str) and not peek.iloc[0, 0].replace("_","").replace(":","").isdigit()
+    if LEGACY_HEADER:                          # pre-Oct-2026 heuristic
+        peek = pd.read_csv(path, nrows=1, header=None)
+        has_header = isinstance(peek.iloc[0, 0], str) and not peek.iloc[0, 0].replace("_","").replace(":","").isdigit()
+    else:
+        has_header = _has_header(path)
     df = pd.read_csv(path, header=0 if has_header else None)
 
     # keep only first two columns — drops tanimoto/morgan if present
@@ -221,7 +259,7 @@ def load_symmetric_pairs(path: str) -> list[tuple[str, str]]:
 
 def load_pairs_from_csvs(
     indicated_csv: str,
-    contraindicated_csv: str,
+    contraindicated_csv: str | None,
     drug_similar_csv: str,
     disease_similar_csv: str | None = None,
     symmetrize_similarity: bool = True,
@@ -232,15 +270,16 @@ def load_pairs_from_csvs(
     Similarity pairs are deduplicated -- (A,B) and (B,A) are treated as the same.
     """
     indicated_pairs       = _read_pairs(indicated_csv)
-    contraindicated_pairs = _read_pairs(contraindicated_csv)
+    contraindicated_pairs = _read_pairs(contraindicated_csv) if contraindicated_csv else []
     drug_similar_pairs    = load_symmetric_pairs(drug_similar_csv)
     disease_similar_pairs = (
         load_symmetric_pairs(disease_similar_csv)
         if disease_similar_csv and Path(disease_similar_csv).exists() else []
     )
-    if symmetrize_similarity:
-        drug_similar_pairs = drug_similar_pairs + [(b, a) for a, b in drug_similar_pairs]
-        disease_similar_pairs = disease_similar_pairs + [(b, a) for a, b in disease_similar_pairs]
+    # load_symmetric_pairs already returns both directions. The reverses used
+    # to be added a second time here; build_triples_factory removed the
+    # duplicates, so this never changed a result. `symmetrize_similarity` is
+    # kept only so existing calls still work.
 
     return indicated_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs
 
@@ -248,7 +287,7 @@ def load_pairs_from_csvs(
 def load_graded_pairs_from_csvs(
     modifying_csv: str,
     symptomatic_csv: str,
-    contraindicated_csv: str,
+    contraindicated_csv: str | None,
     drug_similar_csv: str,
     disease_similar_csv: str | None = None,
 ) -> tuple[list, list, list, list, list]:
@@ -263,13 +302,49 @@ def load_graded_pairs_from_csvs(
     """
     modifying_pairs        = _read_pairs(modifying_csv)
     symptomatic_pairs      = _read_pairs(symptomatic_csv)
-    contraindicated_pairs  = _read_pairs(contraindicated_csv)
+    contraindicated_pairs  = _read_pairs(contraindicated_csv) if contraindicated_csv else []
     drug_similar_pairs     = load_symmetric_pairs(drug_similar_csv)
     disease_similar_pairs = (
         load_symmetric_pairs(disease_similar_csv)
         if disease_similar_csv and Path(disease_similar_csv).exists() else []
     )
     return modifying_pairs, symptomatic_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs
+
+
+_SEP = re.compile(r"^([A-Za-z]+)[:_]")
+
+
+def check_graph(relation_pairs: dict, clinical: list,
+                copy_threshold: float = 0.5, min_shared: int = 20) -> None:
+    """
+    Stop if an identifier appears in both the ':' and '_' form (e.g. DOID:3312
+    and DOID_3312 would become two separate nodes), or if two clinical
+    relations share most of their pairs (a copied relation). Genuine small
+    overlaps, e.g. pairs both indicated and contraindicated, are reported.
+    """
+    ents = {str(x) for pairs in relation_pairs.values() for p in pairs for x in p}
+    seen: dict[str, str] = {}
+    split = []
+    for e in sorted(ents):
+        key = _SEP.sub(lambda m: m.group(1) + ":", e, count=1)
+        if key in seen and seen[key] != e:
+            split.append((seen[key], e))
+        seen[key] = e
+    if split:
+        raise ValueError(f"{len(split)} identifier(s) appear in both ':' and '_' form, "
+                         f"e.g. {split[:3]}. Canonicalize the inputs first.")
+
+    for i, a in enumerate(clinical):
+        for b in clinical[i + 1:]:
+            sa, sb = set(relation_pairs[a]), set(relation_pairs[b])
+            shared = len(sa & sb)
+            if not shared:
+                continue
+            frac = shared / min(len(sa), len(sb))
+            msg = f"{shared} pair(s) are both {a} and {b} ({frac:.1%} of the smaller relation)"
+            if frac > copy_threshold and shared >= min_shared:
+                raise ValueError(msg + " -- one relation looks like a copy of the other.")
+            print("Note:", msg)
 
 
 # ---------------------------------------------------------------------------- #
@@ -293,7 +368,10 @@ def build_triples_factory(
 
     # check and remove duplicates
     total_before = len(rows)
-    rows_unique = list(set(rows))
+    # sorted, not list(set(...)): set order depends on Python's per-process
+    # string hashing, which made triple order -- and therefore the CV folds --
+    # differ from run to run.
+    rows_unique = sorted(set(rows))
     duplicates = total_before - len(rows_unique)
     if duplicates > 0:
         print(f"WARNING: removed {duplicates} duplicate triples "
@@ -533,7 +611,7 @@ def evaluate_per_relation(
             # compute scores ONCE per drug
             drug_predictions: dict[str, list[str]] = {}
             for drug in test_relevant:
-                drug = _normalise_id(drug)  # guarantee colon form matches graph keys
+                drug = _normalise_id(drug, rec.full_tf.entity_to_id)  # labels come from the graph already
     
                 if drug not in rec.full_tf.entity_to_id:
                     logging.warning(f"Drug '{drug}' not in graph, skipping.")
@@ -684,7 +762,7 @@ def evaluate_by_disease_degree(
 
 def leave_one_out_evaluate(
     tf: TriplesFactory,
-    model_name: list[str] | str = "ComplEx",
+    models: list[str] | str = "ComplEx",
     embedding_dim: int = 64,
     num_epochs: int = 200,
     random_seed: int = 42,
@@ -901,9 +979,19 @@ def cross_validate(
     include_als: bool = True,
     degree_stratify: bool = False,
     degree_threshold: int | None = None,
+    eval_relations: list[str] | None = None,
+    fold_relations: list[str] | None = None,
 ) -> pd.DataFrame:
     """
     Train and evaluate across k coverage-safe folds.
+
+    fold_relations (W2, Oct 2026): relations used to build the filtered graph
+    and the folds. When given (run() passes the Full-model relations), every
+    ablation configuration shares the SAME entities, folds and test triples;
+    the configuration only removes its ablated relations from the TRAINING
+    triples. When None (legacy protocol, --legacy-ablation-folds), the graph is
+    filtered and split per configuration, so configurations are tested on
+    different pairs; this confounded the published ablation (Table 6).
     Returns per-relation MRR / Hits@{5,10} as mean ± std across folds.
 
     degree_stratify: if True, also evaluates each fold's already-trained
@@ -922,11 +1010,15 @@ def cross_validate(
         rank_relations = [INDICATED]  # backward-compatible default for binary schema
 
     rank_set = set(rank_relations)
+    if eval_relations is None:
+        eval_relations = rank_relations + [CONTRAINDICATED]  # backward-compatible default
 
-    # Step 1 — filter to requested relations only
+    # Step 1 — filter to the fold-defining relations (shared across configurations
+    # unless the legacy per-configuration protocol is requested)
+    base_relations = fold_relations if fold_relations is not None else relations
     mask = torch.isin(
         tf.mapped_triples[:, 1],
-        torch.tensor([tf.relation_to_id[r] for r in relations if r in tf.relation_to_id])
+        torch.tensor([tf.relation_to_id[r] for r in base_relations if r in tf.relation_to_id])
     )
     tf_ablated = TriplesFactory.from_labeled_triples(
         tf.label_triples(tf.mapped_triples[mask])
@@ -949,7 +1041,24 @@ def cross_validate(
     per_fold = []
     per_fold_degree = []
 
+    # Relations this configuration may train and evaluate on.
+    config_rel_ids = torch.tensor(
+        [filtered.relation_to_id[r] for r in relations if r in filtered.relation_to_id])
+    if fold_relations is not None:
+        print(f"Fixed-fold protocol: training on {sorted(r for r in relations if r in filtered.relation_to_id)}; "
+              f"test pairs identical across configurations.")
+
     for fold_idx, (training_tf, testing_tf) in enumerate(folds):
+        if fold_relations is not None:
+            # same split for every configuration; drop ablated relations from
+            # training, and evaluate only relations this configuration trains on
+            training_tf = training_tf.clone_and_exchange_triples(
+                mapped_triples=training_tf.mapped_triples[
+                    torch.isin(training_tf.mapped_triples[:, 1], config_rel_ids)])
+            testing_tf = testing_tf.clone_and_exchange_triples(
+                mapped_triples=testing_tf.mapped_triples[
+                    torch.isin(testing_tf.mapped_triples[:, 1], config_rel_ids)],
+                create_inverse_triples=False)
 
         # --- shared train/test indicated pairs for ALS and BPR ---
         # NOTE: ALS/BPR only model one binary interaction matrix, so for the
@@ -980,8 +1089,8 @@ def cross_validate(
         # ground truth for this fold
         test_relevant: dict[str, set[str]] = {}
         for drug, disease in test_indicated:
-            drug    = _normalise_id(drug)
-            disease = _normalise_id(disease)
+            # labels come straight from the graph, so they already match
+            # disease_ids_fold; rewriting DOID: to DOID_ here broke matching.
             test_relevant.setdefault(drug, set()).add(disease)
         eval_drugs = sorted(test_relevant)
 
@@ -1007,7 +1116,7 @@ def cross_validate(
             fold_metrics = evaluate_per_relation(
                 rec, 
                 disease_ids=disease_ids_fold,
-                relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+                relations_to_evaluate=eval_relations,
                 )
             fold_metrics["fold"]  = fold_idx
             fold_metrics["model"] = model_name
@@ -1029,8 +1138,8 @@ def cross_validate(
                     rec,
                     disease_ids=disease_ids_fold,
                     degree_threshold=degree_threshold,
-                    signal_relations=rank_relations + [CONTRAINDICATED],
-                    relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+                    signal_relations=eval_relations,
+                    relations_to_evaluate=eval_relations,
                 )
                 if not degree_metrics.empty:
                     degree_metrics["fold"] = fold_idx
@@ -1240,10 +1349,11 @@ def recommend_for_drug(
     if rank_relations is None:
         rank_relations = [INDICATED]  # backward-compatible default
 
-    if veto_threshold is None:
+    has_contra = CONTRAINDICATED in rec.full_tf.relation_to_id
+    if veto_threshold is None and has_contra:
         veto_threshold = contraindication_threshold(rec)
 
-    drug = _normalise_id(drug)  # ensure CHEBI:10023 not CHEBI_10023
+    drug = _normalise_id(drug, rec.full_tf.entity_to_id)
     if drug not in rec.full_tf.entity_to_id:
         raise ValueError(f"Drug '{drug}' not found in graph. "
                           f"Known drugs (sample): {list(rec.full_tf.entity_to_id)[:5]}")
@@ -1261,21 +1371,28 @@ def recommend_for_drug(
         score_cols.append(score_col)
         merged = df if merged is None else merged.merge(df, on="tail_label", how="outer")
 
-    contra_pred = predict_target(
-        model=rec.model, head=drug, relation=CONTRAINDICATED, triples_factory=rec.full_tf
-    )
-    contra_df = contra_pred.filter_triples(rec.full_tf).df if only_novel else contra_pred.df
-    contra_df = contra_df.rename(columns={"score": "contraindicated_score"})
+    if has_contra:
+        contra_pred = predict_target(
+            model=rec.model, head=drug, relation=CONTRAINDICATED, triples_factory=rec.full_tf
+        )
+        contra_df = contra_pred.filter_triples(rec.full_tf).df if only_novel else contra_pred.df
+        contra_df = contra_df.rename(columns={"score": "contraindicated_score"})
 
-    merged = merged.merge(
-        contra_df[["tail_label", "contraindicated_score"]], on="tail_label", how="left"
-    )
-    merged["contraindicated_score"] = merged["contraindicated_score"].fillna(-np.inf)
+        merged = merged.merge(
+            contra_df[["tail_label", "contraindicated_score"]], on="tail_label", how="left"
+        )
+        merged["contraindicated_score"] = merged["contraindicated_score"].fillna(-np.inf)
+    else:
+        # no native contraindication relation (Hetionet, PharmacotherapyDB): no veto
+        merged["contraindicated_score"] = np.nan
 
     if candidate_diseases is not None:
-        merged = merged[merged["tail_label"].isin(set(candidate_diseases))]
+        merged = merged[merged["tail_label"].isin(set(candidate_diseases))].copy()
 
-    merged["vetoed"]      = merged["contraindicated_score"] >= veto_threshold
+    if has_contra:
+        merged["vetoed"] = merged["contraindicated_score"] >= veto_threshold
+    else:
+        merged["vetoed"] = False
     merged["recommended"] = ~merged["vetoed"]
 
     merged = merged.sort_values(score_cols, ascending=False)  # lexicographic across rank_relations
@@ -1287,19 +1404,27 @@ def recommend_for_drug(
     ].head(top_k).reset_index(drop=True)
 
 
-def _normalise_id(entity_id: str) -> str:
+def _normalise_id(entity_id: str, known=None) -> str:
     """
-    Canonical internal form: underscore-separated, matching graph node keys.
-      CHEBI:135901  -> CHEBI_135901
-      DOID:2449     -> DOID_2449
-      MONDO:0003837 -> MONDO_0003837   
-      RXCUI:151293  -> RXCUI_151293
-      DB00997       -> DB00997         (unchanged, no prefix separator)
+    Return the form of entity_id that the graph actually uses.
+      * If `known` (e.g. tf.entity_to_id) is given and contains the ID as
+        written, it is returned unchanged.
+      * Otherwise the other separator form is tried (DOID:2449 <-> DOID_2449,
+        CHEBI:135901 <-> CHEBI_135901, ...) and returned if the graph has it.
+      * Without `known`, the ID is only stripped.
+    Before Oct 2026 this always rewrote ':' to '_', which broke matching on
+    graphs whose IDs use the colon form.
     """
-    entity_id = entity_id.strip()
-    for prefix in ("CHEBI:", "DOID:", "MONDO:", "ORPHANET:", "ORPHA:", "RXCUI:"):
-        if entity_id.startswith(prefix):
-            return entity_id.replace(":", "_", 1)
+    entity_id = str(entity_id).strip()
+    if known is None or entity_id in known:
+        return entity_id
+    m = _SEP.match(entity_id)
+    if m:
+        rest = entity_id[m.end():]
+        for sep in (":", "_"):
+            alt = f"{m.group(1)}{sep}{rest}"
+            if alt in known:
+                return alt
     return entity_id
 
 # ---------------------------------------------------------------------------- #
@@ -1312,24 +1437,52 @@ def run_tag(embedding_dim, num_epochs, k=None):
         tag = f"k{k}_{tag}"
     return tag
 
-def build_experiments(schema: str, skip_experiments: bool, benchmark: bool) -> list[tuple[str, list[str], bool]]:
+def build_experiments(
+    clinical: list[str],
+    rank_relations: list[str],
+    has_veto: bool,
+    skip_experiments: bool,
+    benchmark: bool,
+) -> list[tuple[str, list[str], bool]]:
+    """
+    clinical: the dataset's clinical relations, e.g. [is_indicated,
+    is_contraindicated] (PharmaLinkDB, MeDIC), [is_indicated, is_symptomatic]
+    (Hetionet), [is_disease_modifying, is_symptomatic] (PharmacotherapyDB).
+    Veto experiments exist only when has_veto (native contraindication relation).
+    For PharmaLinkDB and MeDIC this returns exactly the same experiments as before.
+    """
     aux = [DRUG_SIMILAR_TO, DISEASE_SIMILAR_TO]
-    core = [DISEASE_MODIFYING, SYMPTOMATIC, CONTRAINDICATED] if schema == "graded" else [INDICATED, CONTRAINDICATED]
-    indication_only = [DISEASE_MODIFYING, SYMPTOMATIC] if schema == "graded" else [INDICATED]
+    full = list(clinical) + aux
+    indication_only = list(rank_relations)
 
-    full = core + aux
     if benchmark:
-        return [("Full model", full, True), ("No veto", full, False)]
+        return [("Full model", full, has_veto)] + ([("No veto", full, False)] if has_veto else [])
     if skip_experiments:
-        return [("Full model", full, True)]
-    return [
-        ("Full model",            full,                                   True),
-        ("No drug similarity",    [r for r in full if r != DRUG_SIMILAR_TO],        True),
-        ("No disease similarity", [r for r in full if r != DISEASE_SIMILAR_TO], True),
-        ("No contraindication",   indication_only + aux,                        False),
-        ("No veto",               full,                                   False),
-        ("Indication only",       indication_only,                              False),
+        return [("Full model", full, has_veto)]
+    experiments = [
+        ("Full model",            full,                                         has_veto),
+        ("No drug similarity",    [r for r in full if r != DRUG_SIMILAR_TO],    has_veto),
+        ("No disease similarity", [r for r in full if r != DISEASE_SIMILAR_TO], has_veto),
     ]
+    if has_veto:
+        experiments += [
+            ("No contraindication", indication_only + aux, False),
+            ("No veto",             full,                  False),
+        ]
+    experiments.append(("Indication only", indication_only, False))
+    return experiments
+
+def _resolve_benchmark_file(input_dir: Path, benchmark: str, fname: str) -> str:
+    """Find a benchmark file in input_dir/<benchmark>/ or directly in input_dir.
+    Stops if it is in neither, or if both copies exist and differ."""
+    sub, flat = input_dir / benchmark / fname, input_dir / fname
+    found = [p for p in (sub, flat) if p.exists()]
+    if not found:
+        raise FileNotFoundError(f"{fname}: not found in {input_dir / benchmark} or {input_dir}")
+    if len(found) == 2 and sub.read_bytes() != flat.read_bytes():
+        raise ValueError(f"{fname}: two different copies ({sub}, {flat}); keep one")
+    print(f"  {fname} -> {found[0]}")
+    return str(found[0])
 
 def run(
     indicated_csv: str,
@@ -1348,6 +1501,8 @@ def run(
     benchmark: str | None = None,    # None | "hetionet" | "medic" | "pharmacotherapydb"
     degree_stratify: bool = False,
     degree_threshold: int | None = None,
+    seed: int = 0,
+    legacy_ablation_folds: bool = False,
 ) -> TrainedRecommender:
     """
     Full pipeline:
@@ -1369,8 +1524,7 @@ def run(
         print(f"Benchmark mode: using {benchmark} CSVs...")
         input_dir = Path(indicated_csv).parent
         cfg = BENCHMARK_CONFIGS[benchmark]["files"]
-        paths = {k: str(input_dir / v) for k, v in cfg.items()}
-        print("Done. Proceeding with standard pipeline...")
+        paths = {k: _resolve_benchmark_file(input_dir, benchmark, v) for k, v in cfg.items()}
     else:
         paths = dict(
             indicated_csv=indicated_csv,
@@ -1380,32 +1534,43 @@ def run(
         )
 
     if schema == "binary":
-        indicated_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
-            paths["indicated_csv"], paths["contraindicated_csv"],
+        # second clinical relation: is_contraindicated (PharmaLinkDB, MeDIC)
+        # or is_symptomatic (Hetionet CpD, which has no safety semantics)
+        second = BENCHMARK_CONFIGS[benchmark].get("second_relation", CONTRAINDICATED) if benchmark else CONTRAINDICATED
+        indicated_pairs, second_pairs, drug_similar_pairs, disease_similar_pairs = load_pairs_from_csvs(
+            paths["indicated_csv"], paths.get("contraindicated_csv") or paths.get("symptomatic_csv"),
             paths["drug_similar_csv"], paths.get("disease_similar_csv"),
         )
         relation_pairs = {
             INDICATED: indicated_pairs,
-            CONTRAINDICATED: contraindicated_pairs,
+            second: second_pairs,
             DRUG_SIMILAR_TO: drug_similar_pairs,
             DISEASE_SIMILAR_TO: disease_similar_pairs or [],
         }
         rank_relations = [INDICATED]
-        all_dis_drug_pairs = indicated_pairs + contraindicated_pairs
-    else:  # graded
-        modifying_pairs, symptomatic_pairs, contraindicated_pairs, drug_similar_pairs, disease_similar_pairs = load_graded_pairs_from_csvs(
-            paths["modifying_csv"], paths["symptomatic_csv"], paths["contraindicated_csv"],
+        clinical = [INDICATED, second]
+    else:  # graded (PharmacotherapyDB): no contraindication relation
+        modifying_pairs, symptomatic_pairs, _, drug_similar_pairs, disease_similar_pairs = load_graded_pairs_from_csvs(
+            paths["modifying_csv"], paths["symptomatic_csv"], paths.get("contraindicated_csv"),
             paths["drug_similar_csv"], paths.get("disease_similar_csv"),
         )
         relation_pairs = {
             DISEASE_MODIFYING: modifying_pairs,
             SYMPTOMATIC: symptomatic_pairs,
-            CONTRAINDICATED: contraindicated_pairs,
             DRUG_SIMILAR_TO: drug_similar_pairs,
             DISEASE_SIMILAR_TO: disease_similar_pairs or [],
         }
         rank_relations = [DISEASE_MODIFYING, SYMPTOMATIC]
-        all_dis_drug_pairs = modifying_pairs + symptomatic_pairs + contraindicated_pairs
+        clinical = [DISEASE_MODIFYING, SYMPTOMATIC]
+
+    relation_pairs = {r: p for r, p in relation_pairs.items() if p or r in AUXILIARY_RELATIONS}
+    clinical = [r for r in clinical if relation_pairs.get(r)]
+    check_graph(relation_pairs, clinical)
+    all_dis_drug_pairs = [p for r in clinical for p in relation_pairs[r]]
+    # rank-then-veto needs a native contraindication relation (PharmaLinkDB, MeDIC)
+    has_veto = CONTRAINDICATED in clinical
+    eval_relations = list(clinical)          # every clinical relation is evaluated
+    print(f"Clinical relations: {clinical} | veto: {'on' if has_veto else 'off (no contraindication relation)'}")
 
     drug_ids = sorted({d for d, _ in all_dis_drug_pairs})
     disease_ids = sorted({dis for _, dis in all_dis_drug_pairs})
@@ -1418,7 +1583,7 @@ def run(
     print(f"\nGraph — entities: {tf.num_entities}, "
           f"relations: {tf.num_relations}, triples: {tf.num_triples}")
 
-    all_experiments = build_experiments(schema, skip_experiments, bool(benchmark))
+    all_experiments = build_experiments(clinical, rank_relations, has_veto, skip_experiments, bool(benchmark))
     loo_experiments = [e for e in all_experiments if e[0] in ("Full model", "No veto")]
 
     # -----------------------------------------------------------------------
@@ -1460,7 +1625,7 @@ def run(
         print("\nPer-relation metrics:")
         metrics_df = evaluate_per_relation(
             rec, disease_ids=disease_ids,
-            relations_to_evaluate=rank_relations + [CONTRAINDICATED],
+            relations_to_evaluate=eval_relations,
         )
         print(metrics_df.to_string(index=False))
         metrics_df.to_csv(output_dir / f'kge_metrics_quick_{quick_model}.csv', index=False)
@@ -1488,7 +1653,13 @@ def run(
    
     all_cv_flat = []
     all_results = []
+    full_relations = all_experiments[0][1]          # "Full model" relations define the folds
     for name, relations, use_veto in all_experiments:
+        if name == "No veto":
+            # The veto is applied after ranking and never inside cross-validation,
+            # so this configuration only retrains the full model. Skipped (W2).
+            print("Skipping 'No veto' in cross-validation: identical to 'Full model' by construction.")
+            continue
         print(f"DEBUG: about to call cross_validate with output_dir={output_dir!r} (type={type(output_dir)})")   
         print(f"\n--- Experiment: {name} ---")
         try:
@@ -1507,6 +1678,9 @@ def run(
                 experiments_name=name,
                 degree_stratify=degree_stratify,
                 degree_threshold=degree_threshold,
+                eval_relations=eval_relations,
+                random_seed=seed,
+                fold_relations=None if legacy_ablation_folds else full_relations,
             )
             cv_flat = cv_summary.copy().reset_index()
             all_cv_flat.append(cv_flat)
@@ -1642,6 +1816,12 @@ if __name__ == "__main__":
     parser.add_argument('--epochs', type=int, default=200)
     parser.add_argument('--top-k',  type=int, default=10)
     parser.add_argument('--cv-k',   type=int, default=5)
+    parser.add_argument('--legacy-ablation-folds', action='store_true',
+                        help='Reproduce the published ablation protocol (graph filtered and split per '
+                             'configuration). Default: shared folds and test pairs for all configurations.')
+    parser.add_argument('--seed',   type=int, default=0,
+                        help='CV seed: fold assignment and per-fold training seeds (default 0). '
+                             'Non-zero seeds write to a separate <output>_seed<N> folder.')
     parser.add_argument('--embedding-dim', type=int, default=64,
                      help='Embedding dimension for KGE models (default: 64)')
     parser.add_argument(
@@ -1690,6 +1870,8 @@ if __name__ == "__main__":
         OUTPUT_DIR = OUTPUT_DIR / "dataset"
         INPUT_DIR  = BASE / "dataset"       
     
+    if args.seed != 0:                 # keep repeated-seed runs apart from the default run
+        OUTPUT_DIR = OUTPUT_DIR.with_name(f"{OUTPUT_DIR.name}_seed{args.seed}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     
     run(
@@ -1709,4 +1891,6 @@ if __name__ == "__main__":
         benchmark=args.benchmark,   # None | "hetionet" | "pharmacotherapydb"
         degree_stratify=args.degree_stratify,
         degree_threshold=args.degree_threshold,
+        seed=args.seed,
+        legacy_ablation_folds=args.legacy_ablation_folds,
     )
