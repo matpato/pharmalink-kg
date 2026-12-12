@@ -48,42 +48,42 @@ A **knowledge-graph-embedding** pipeline for drug-disease relationship predictio
 
 ```
 pharmalink-kg/
-├── 01_similarities/          # Structural drug similarity (Tanimoto / RDKit)
+├── similarities/                 # Structural drug similarity (Tanimoto / RDKit)
 │   ├── disease_similarity.csv    # Ontological similarity pairs
 │   └── structural_similarity.py  # Structural similarity pairs
 │
-├── 02_kge/                       # Knowledge graph embedding pipeline
+├── kge/                          # Knowledge graph embedding pipeline
 │   └── kge_recommender.py        # Graph construction, training, CV, inference
 │
-├── 03_benchmark/                 # Create benchmark datasets
-│   ├──build_hetionet_csv.csv    
+├── benchmark/                    # Create benchmark datasets
+│   ├── build_hetionet_csv.csv    
 │   └── build_pharmacotherapydb_csv.py  
 |
-├── 04_plots/                       
+├── plots/                       
 │   └── plots.py        
 |
-├── standalone/               # Option A: no Airflow, no MedJsonify
-│   ├── input/                # place your own CSVs here
-│   |   ├── similar.csv               # Structural similarity pairs
-│   │   ├── indicated.csv             # (drug, relation, disease) triples
-│   │   └── contraindicated.csv       # (drug, relation, disease) triples
-│   ├── output/               # results land here
-│   │   ├── ablation_results.csv      # Cross-validation + ablation metrics
-│   │   ├── recommendations.csv       # Top-k drug-disease recommendations
+├── standalone/                   # Option A: no Airflow, no MedJsonify
+│   ├── input/                    # place your own CSVs here
+│   |   ├── similar.csv           # Structural similarity pairs
+│   │   ├── indicated.csv         # (drug, relation, disease) triples
+│   │   └── contraindicated.csv   # (drug, relation, disease) triples
+│   ├── output/                   # results land here
+│   │   ├── ablation_results.csv  # Cross-validation + ablation metrics
+│   │   ├── recommendations.csv   # Top-k drug-disease recommendations
 │   │   └── benchmark/
-│   │       ├── kge_recommendations.csv  ← Hetionet results
+│   │       ├── kge_recommendations.csv  # Hetionet results
 │   │       └── kge_metrics.csv
-│   └── run_pharmalink.sh             # builds image, runs similarity + KGE
+│   └── run_pharmalink.sh         # builds image, runs similarity + KGE
 │
-├── integrated/               # Option B: with MedJsonify + Airflow
-│   ├── airflow/              # Apache Airflow integration (optional)
+├── integrated/                   # Option B: with MedJsonify + Airflow
+│   ├── airflow/                  # Apache Airflow integration (optional)
 │   │   └── dags/
-│   │       ├── similarity_dag.py     # DAG: structural similarity task
-│   │       ├── kge_dag.py            # DAG: KGE training and evaluation task
-│   │       └── pharmalink_dag.py     # DAG: full pharmalink-kg pipeline
-│   └── start.sh              # Full pipeline with Airflow + MedJsonify
+│   │       ├── similarity_dag.py # DAG: structural similarity task
+│   │       ├── kge_dag.py        # DAG: KGE training and evaluation task
+│   │       └── pharmalink_dag.py # DAG: full pharmalink-kg pipeline
+│   └── start.sh                  # Full pipeline with Airflow + MedJsonify
 │
-├── Dockerfile                # shared by both
+├── Dockerfile                    # shared by both
 └── README.md
 ```
 
@@ -92,7 +92,7 @@ pharmalink-kg/
 ## Key Features
 
 - **Two-score architecture**: indication score ranks candidates; contraindication score vetoes them independently — never blended into a single number
-- **Multi-relational KGE**: ComplEx and RotatE handle many-to-many drug-disease   relations with shared entity embeddings across all relation types
+- **Multi-relational KGE**: ComplEx and RotatE handle many-to-many drug-disease relations with shared entity embeddings across all relation types
 - **Structural similarity**: Tanimoto fingerprint similarity via RDKit and ChEBI web service, used as an auxiliary graph-densification relation
 - **Coverage-safe k-fold CV**: every entity appears in training in every fold; no orphaned entities, no data leakage
 - **Ablation study**: systematic removal of graph components to measure each relation's contribution
@@ -119,7 +119,7 @@ pharmalink-kg/
 
 ## Data Sources & Ontologies
 
-When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `(drugs, relation, disease)`. When used with MedJsonify:
+When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `(drug,disease)`. When used with MedJsonify:
 
 | Source | Description |
 |---|---|
@@ -164,8 +164,8 @@ The Dockerfile clones MedJsonify internally and installs all dependencies - no l
 Place your own `indicated.csv` and `contraindicated.csv` in `input/`:
 
 ```
-input/indicated.csv        columns: drugs, relation, disease
-input/contraindicated.csv  columns: drugs, relation, disease
+input/indicated.csv        columns: drug, disease
+input/contraindicated.csv  columns: drug, disease
 ```
 
 Then run:
@@ -182,7 +182,7 @@ Results appear in `output/`.
 bash standalone/run_pharmalink.sh --from-medjsonify
 ```
 
-This copies `indicated.csv` and `contraindicated.csv` from `../MedJsonify/04_database/output/` into `input/` and runs the full pipeline.
+This copies `indicated.csv` and `contraindicated.csv` from `../MedJsonify/database/output/` into `input/` and runs the full pipeline.
 
 ### Option C — Full pipeline with Airflow
 

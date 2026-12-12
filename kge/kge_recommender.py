@@ -981,6 +981,9 @@ def cross_validate(
     degree_threshold: int | None = None,
     eval_relations: list[str] | None = None,
     fold_relations: list[str] | None = None,
+    veto_eval: bool = False,
+    veto_percentiles: list[float] | None = None,
+    veto_random_reps: int = 100,
 ) -> pd.DataFrame:
     """
     Train and evaluate across k coverage-safe folds.
@@ -1105,7 +1108,7 @@ def cross_validate(
                     optimizer_kwargs=dict(lr=1e-3),
                     training_kwargs=dict(num_epochs=num_epochs, use_tqdm=False, batch_size=1024,),
                     evaluation_kwargs=dict(use_tqdm=False, ),                     
-                    random_seed=random_seed + fold_idx,
+                    random_seed=random_seed * 100 + fold_idx,
                 )
             rec = TrainedRecommender(
                 model=result.model,
@@ -1127,6 +1130,26 @@ def cross_validate(
             per_fold.append(fold_metrics)
             print(f"    {model_name} done")
 
+            # --- optional: held-out veto evaluation 
+            if veto_eval and experiments_name == "Full model":
+                from veto_eval import evaluate_veto_fold, make_pykeen_scorer, append_rows
+                veto_rows = evaluate_veto_fold(
+                    filtered.label_triples(training_tf.mapped_triples),
+                    filtered.label_triples(testing_tf.mapped_triples),
+                    make_pykeen_scorer(result.model, filtered.relation_to_id),
+                    filtered.entity_to_id,
+                    percentiles=veto_percentiles or [5, 10, 25, 50],
+                    top_k=10,
+                    n_random=veto_random_reps,
+                    seed=random_seed * 1000 + fold_idx,
+                    meta={"model": model_name, "seed": random_seed, "fold": fold_idx,
+                            "experiment": experiments_name},
+                )
+                if output_dir is not None:
+                    append_rows(veto_rows, output_dir /
+                                f"veto_eval_k{k}_dim{embedding_dim}_ep{num_epochs}.csv")
+                print(f"    {model_name} veto eval: {len(veto_rows)} rows")
+            
             # save after each fold/model
             if output_dir is not None:
                 _save_incremental(per_fold, output_dir / f"cv_results_incremental_k{k}_dim{embedding_dim}_ep{num_epochs}.csv")
@@ -1154,9 +1177,10 @@ def cross_validate(
                             per_fold_degree,
                             output_dir / f"cv_degree_results_incremental_k{k}_dim{embedding_dim}_ep{num_epochs}.csv",
                         )
-        
-        if not benchmark:
 
+            
+        if True: ## ALS/BPR baselines on every dataset (BiB plan); was: if not benchmark 
+        
             implicit_runs = []
 
             if include_als:
@@ -1503,6 +1527,9 @@ def run(
     degree_threshold: int | None = None,
     seed: int = 0,
     legacy_ablation_folds: bool = False,
+    veto_eval: bool = False,
+    veto_percentiles: list[float] | None = None,
+    veto_random_reps: int = 100,
 ) -> TrainedRecommender:
     """
     Full pipeline:
@@ -1681,6 +1708,9 @@ def run(
                 eval_relations=eval_relations,
                 random_seed=seed,
                 fold_relations=None if legacy_ablation_folds else full_relations,
+                veto_eval=veto_eval, 
+                veto_percentiles=veto_percentiles, 
+                veto_random_reps=veto_random_reps
             )
             cv_flat = cv_summary.copy().reset_index()
             all_cv_flat.append(cv_flat)
@@ -1727,11 +1757,15 @@ def run(
     print("FINAL MODEL (full graph, for recommendations)")
     print(f"{'='*60}")
    
+    # Final model: seed 0 keeps the published seed (42); other runs get their own.
+    final_seed = 42 if seed == 0 else 42 + seed
+    print(f"Final model training seed: {final_seed}")
     recommenders = train_recommender(
         tf,
         models=models,
         embedding_dim=embedding_dim,
         num_epochs=num_epochs,
+        random_seed=final_seed,
     )
 
     # -----------------------------------------------------------------------
@@ -1796,7 +1830,7 @@ if __name__ == "__main__":
                     help='Quick mode: single train/evaluate/recommend, no ablation or CV')
     parser.add_argument(
         '--input-dir',
-        default=str(Path(__file__).parent.parent.parent / 'MedJsonify' / '04_database' / 'output'),
+        default=str(Path(__file__).parent.parent.parent / 'MedJsonify' / 'database' / 'output'),
         help='Directory containing indicated.csv, contraindicated.csv, drug_similar.csv, and disease_similar.csv',
     )
     parser.add_argument(
@@ -1855,6 +1889,11 @@ if __name__ == "__main__":
         help="Diseases with degree below this are 'sparse', at/above are 'dense'. "
              "Defaults to the median disease degree per fold if not given.",
     )
+
+    parser.add_argument('--veto-eval', action='store_true',
+                    help="Held-out veto evaluation on each fold's Full-model checkpoint")
+    parser.add_argument('--veto-percentiles', type=float, nargs='+', default=[5, 10, 25, 50])
+    parser.add_argument('--veto-random-reps', type=int, default=100)
     
     args = parser.parse_args()
 
@@ -1893,4 +1932,7 @@ if __name__ == "__main__":
         degree_threshold=args.degree_threshold,
         seed=args.seed,
         legacy_ablation_folds=args.legacy_ablation_folds,
+        veto_eval=args.veto_eval,
+        veto_percentiles=args.veto_percentiles,
+        veto_random_reps=args.veto_random_reps,
     )

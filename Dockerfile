@@ -33,10 +33,10 @@ RUN pip install --no-cache-dir pronto || true
 
 
 RUN git clone --depth 1 --branch ${MEDJSONIFY_BRANCH} ${MEDJSONIFY_REPO} /tmp/MedJsonify \
-    && cp -r /tmp/MedJsonify/01_upload   /opt/airflow/dags/upload   \
-    && cp -r /tmp/MedJsonify/02_jsonify  /opt/airflow/dags/jsonify  \
-    && cp -r /tmp/MedJsonify/03_NER      /opt/airflow/dags/NER      \
-    && cp -r /tmp/MedJsonify/04_database /opt/airflow/dags/database \
+    && cp -r /tmp/MedJsonify/upload   /opt/airflow/dags/upload   \
+    && cp -r /tmp/MedJsonify/jsonify  /opt/airflow/dags/jsonify  \
+    && cp -r /tmp/MedJsonify/NER      /opt/airflow/dags/NER      \
+    && cp -r /tmp/MedJsonify/database /opt/airflow/dags/database \
     && rm -rf /tmp/MedJsonify
 
 RUN find /opt/airflow/dags/NER/ontologies/scripts -name "*.sh" \
@@ -45,8 +45,8 @@ RUN find /opt/airflow/dags/NER/ontologies/scripts -name "*.sh" \
 RUN printf 'upload/\njsonify/\nNER/\ndatabase/\nsimilarities/\nkge/\n' \
         > /opt/airflow/dags/.airflowignore
 
-COPY 01_similarities/ /opt/airflow/dags/similarities/
-COPY 02_kge/          /opt/airflow/dags/kge/
+COPY similarities/ /opt/airflow/dags/similarities/
+COPY kge/          /opt/airflow/dags/kge/
 
 RUN chown -R airflow:root /opt/airflow/dags/ && \
     chmod -R 775 /opt/airflow/dags/

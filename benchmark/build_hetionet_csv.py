@@ -73,7 +73,7 @@ PHARMALINK=$(pwd)
 sudo docker run --rm --entrypoint python3 \
     -v $PHARMALINK/standalone/input:/data:ro \
     -v $PHARMALINK/standalone/output/hetionet_check:/check \
-    -v $PHARMALINK/03_benchmark:/opt/airflow/dags/benchmark:ro \
+    -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark:ro \
     pharmalink-kg:latest /opt/airflow/dags/benchmark/build_hetionet_csv.py \
     --output-dir /check \
     --verify-against /data/benchmark/hetionet \
