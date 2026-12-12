@@ -3,7 +3,20 @@
 #
 # Cross-referenced against:
 #   - Dockerfile's inline `pip install` blocks (MedJsonify/Airflow stack)
-#   - Actual imports in: kg_recommender.py
+#   - Actual imports in: kg_recommender.py, run_big_demo_v2.py, big_data.py,
+#     extend_kg.py, run_cv.py, compare_recommenders.py,
+#     compare_models_per_relation.py
+#
+# Notes from the cross-reference (see Dockerfile comments for details):
+#   - scipy and scikit-learn are imported directly (compare_recommenders.py:
+#     `scipy.sparse`, `sklearn.metrics`) but scipy was NOT in the original
+#     Dockerfile list -- only pulled in transitively via scikit-learn/pykeen.
+#     Pinning it explicitly avoids relying on someone else's dependency graph.
+#   - `pandas` was listed twice in the original Dockerfile pip install block.
+#     Consolidated here to a single entry.
+#   - matplotlib/networkx/pyvis/seaborn were installed in separate later
+#     RUN pip install steps (one with --break-system-packages, one without).
+#     Consolidated into one requirements file for consistency.
 # =============================================================================
 
 # ---- MedJsonify / Airflow ingestion + NER pipeline -------------------------

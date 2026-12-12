@@ -353,19 +353,31 @@ if run_step 0; then
         echo "PharmacotherapyDB CSVs written to $INPUT/benchmark"
 
     elif [ "$BENCHMARK" == "medic" ]; then
+        # Raw MeDIC files in $INPUT/benchmark/medic/. Built in a work folder, IDs converted
+        # (DOID/MONDO/HP/CHEBI -> colon form), then installed; previous files archived.
+        B="$INPUT/benchmark/medic"; S="$INPUT/benchmark/medic_step0"
+        mkdir -p "$S/canon"; sudo rm -rf "$S"/*; mkdir -p "$S/canon"; chmod -R 777 "$S"
         echo ""
         echo "Step 0: Building MeDIC benchmark CSVs..."
-        # Raw MeDIC files are expected under $INPUT/benchmark/medic/
         sudo docker run --rm --entrypoint python3 \
-            -v $INPUT:/data \
-            -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark \
+            -v $INPUT:/data -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark \
             $IMAGE /opt/airflow/dags/benchmark/build_medic_csv.py \
             --indications-csv "/data/benchmark/medic/Indications List.csv" \
             --contraindications-csv "/data/benchmark/medic/Contraindications List.csv" \
             --diseases-csv "/data/benchmark/medic/Diseases List.csv" \
             --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
-            --output-dir /data/benchmark
-        echo "MeDIC indicated/contraindicated CSVs written to $INPUT/benchmark"
+            --output-dir /data/benchmark/medic_step0 \
+            || { echo "ERROR: build_medic_csv failed"; exit 1; }
+        sudo docker run --rm --entrypoint python3 \
+            -v $INPUT:/data -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark:ro \
+            $IMAGE /opt/airflow/dags/benchmark/canonicalize_ids.py --output-dir /data/benchmark/medic_step0/canon \
+            /data/benchmark/medic_step0/medic_indicated.csv /data/benchmark/medic_step0/medic_contraindicated.csv \
+            || { echo "ERROR: canonicalize_ids failed"; exit 1; }
+        A="$INPUT/archive/medic_$(date +%Y%m%d_%H%M%S)"; mkdir -p "$A"
+        cp -p "$B"/medic_indicated.csv "$B"/medic_contraindicated.csv "$A"/ 2>/dev/null
+        sudo cp "$S"/canon/medic_indicated.csv "$S"/canon/medic_contraindicated.csv "$B"/
+        sudo chown -R $(id -u):$(id -g) "$B" "$S" "$A"
+        echo "MeDIC clinical files installed in $B (previous in $A). Run Step 1 next: the similarity files depend on them."
 
     else
         echo ""
@@ -390,38 +402,50 @@ if run_step 1; then
         echo ""
         echo "Step 1: skipped for PharmacotherapyDB -- use the existing similarity files."
 
+    
     elif [ "$BENCHMARK" == "medic" ]; then
+        B="$INPUT/benchmark/medic"; S="$INPUT/benchmark/medic_step1"
+        mkdir -p "$S"; sudo rm -f "$S"/*; chmod 777 "$S"
         echo ""
         echo "Step 1: MeDIC drug similarity (from its own SMILES)..."
         sudo docker run --rm --entrypoint python3 \
-            -v $INPUT:/data \
-            -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
+            -v $INPUT:/data -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
             $IMAGE /opt/airflow/dags/similarities/build_medic_drug_similarity.py \
             --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
-            --indicated-csv /data/benchmark/medic_indicated.csv \
-            --contraindicated-csv /data/benchmark/medic_contraindicated.csv \
-            --output-dir /data/benchmark \
-            --threshold 0.7
-
+            --indicated-csv /data/benchmark/medic/medic_indicated.csv \
+            --contraindicated-csv /data/benchmark/medic/medic_contraindicated.csv \
+            --output-dir /data/benchmark/medic_step1 --threshold 0.7 \
+            --exclude-structure "DB00103=MeDIC SMILES is eliglustat tartrate; agalsidase beta is an enzyme" \
+            || { echo "ERROR: MeDIC drug similarity failed"; exit 1; }
         echo ""
         echo "Step 1: MeDIC disease similarity (DO/ORDO/HP/MONDO)..."
         sudo docker run --rm --entrypoint python3 \
-            -v $INPUT:/data \
-            -v $ONTOLOGIES:/data/ontologies $ONTO_MOUNTS \
+            -v $INPUT:/data -v $ONTOLOGIES:/data/ontologies $ONTO_MOUNTS \
             -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
             $IMAGE /opt/airflow/dags/similarities/disease_similarity.py \
-            --indicated-csv       /data/benchmark/medic_indicated.csv \
-            --contraindicated-csv /data/benchmark/medic_contraindicated.csv \
-            --output-dir          /data/benchmark \
-            $DISEASE_THRESHOLD $DISEASE_ONTOLOGY_ARGS
-
-        # MeDIC shares $INPUT/benchmark with PharmacotherapyDB: give the outputs MeDIC names
-        for kind in drug:compound disease:disease; do
-            src="$INPUT/benchmark/${kind%%:*}_similar.csv"
-            dst="$INPUT/benchmark/medic_${kind##*:}_sim.csv"
-            if [ -f "$src" ]; then mv "$src" "$dst"; echo "Renamed -> $dst"; fi
-            [ -f "${src%.csv}.meta.json" ] && mv "${src%.csv}.meta.json" "${dst%.csv}.meta.json"
-        done
+            --indicated-csv /data/benchmark/medic/medic_indicated.csv \
+            --contraindicated-csv /data/benchmark/medic/medic_contraindicated.csv \
+            --output-dir /data/benchmark/medic_step1 \
+            $DISEASE_THRESHOLD $DISEASE_ONTOLOGY_ARGS \
+            || { echo "ERROR: MeDIC disease similarity failed"; exit 1; }
+        # keep the previous files, then install the new ones under the names the KGE loader reads
+        A="$INPUT/archive/medic_$(date +%Y%m%d_%H%M%S)"; mkdir -p "$A"
+        cp -p "$B"/medic_compound_sim* "$B"/medic_disease_sim* "$A"/ 2>/dev/null
+        sudo cp "$S"/medic_compound_sim.csv "$S"/medic_compound_sim_scores.csv "$S"/medic_compound_sim.meta.json "$B"/
+        sudo cp "$S"/disease_similar.csv "$B"/medic_disease_sim.csv
+        [ -f "$S"/disease_similar.meta.json ] && sudo cp "$S"/disease_similar.meta.json "$B"/medic_disease_sim.meta.json
+        sudo chown -R $(id -u):$(id -g) "$B" "$S" "$A"
+        {
+            echo "date: $(date -Iseconds)"
+            echo "image: $(sudo docker image inspect $IMAGE --format '{{.Id}}')"
+            echo "ontologies: DO=$DO_IN ORDO=$ORDO_IN HP=$HP_IN MONDO=$MONDO_IN"
+            echo "host files: DO=${OBO_FILE_PATH:-cache} ORDO=${ORDO_FILE_PATH:-cache} HP=${HP_FILE_PATH:-cache} MONDO=${MONDO_FILE_PATH:-cache}"
+            echo "scripts (sha256):"
+            sha256sum $PHARMALINK/similarities/{build_medic_drug_similarity,drugs_similarity,disease_similarity,pharmalink_ids}.py \
+                | sed "s#$PHARMALINK/##; s/^/  /"
+        } > "$B/medic_step1_run_info.txt"
+        echo "MeDIC similarities installed in $B (previous files in $A; run info: medic_step1_run_info.txt)"
+        
 
     else
         SIM_DIR="$INPUT/dataset"

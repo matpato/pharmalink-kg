@@ -1,384 +1,57 @@
-<!-- PROJECT SHIELDS -->
-<!--
-*** I'm using markdown "reference style" links for readability.
-*** Reference links are enclosed in brackets [ ] instead of parentheses ( ).
-*** See the bottom of this document for the declaration of the reference variables
-*** for contributors-url, forks-url, etc. This is an optional, concise syntax you may use.
-*** https://www.markdownguide.org/basic-syntax/#reference-style-links
--->
+# pharmalink-kg/tools
 
-[![made-with-python](https://img.shields.io/badge/Made%20with-Python-1f425f.svg)](https://www.python.org/)
-[![Docker](https://img.shields.io/badge/Docker-Available-blue.svg)](https://www.docker.com/)
-[![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE.svg?logo=Apache%20Airflow&logoColor=white)](https://airflow.apache.org)
-[![Neo4j](https://img.shields.io/badge/Neo4j-008CC1?logo=neo4j&logoColor=white)](https://neo4j.com/)
-[![NLTK](https://img.shields.io/badge/NLTK-3776AB?logo=python&logoColor=fff)](https://www.nltk.org)
-[![Pandas](https://img.shields.io/badge/Pandas-150458?logo=pandas&logoColor=fff)](https://pandas.pydata.org)
-[![Website](https://img.shields.io/website-up-down-green-red/http/shields.io.svg)](https://shields.io/)
+Scripts used to build, check and document a PharmaLinkDB release. They read the dataset, the MedJsonify export or the run outputs, and write reports or release files. None of them changes the pipeline's inputs.
 
+## How to run them (server)
 
+Every operation on the server runs inside Docker. Use the wrapper, from `~/pharmalink-kg`:
 
-## Overview
-
-A **knowledge-graph-embedding** pipeline for drug-disease relationship prediction. Builds a multi-relational graph from indication, contraindication, and structural similarity edges, trains KGE models, and surfaces ranked recommendations with a contraindication veto.
-
-*pharmalink-kg* works **standalone** with any source of drug-disease data, and integrates with MedJsonify when a full FDA data ingestion pipeline is needed.
-
----
-
-## Table of Contents
-
-1. [Project Structure](#project-structure)
-2. [Key Features](#key-features)
-3. [Technologies](#technologies)
-4. [Data Sources & Ontologies](#data-sources--ontologies)
-5. [Installation & Setup](#installation--setup)
-6. [Usage Guide](#usage-guide)
-7. [Pipeline Workflow](#pipeline-workflow)
-8. [Design Rationale](#design-rationale)
-9. [Key API](#key-api)
-10. [Troubleshooting](#troubleshooting)
-11. [AI-Assisted Documentation Disclaimer](#ai-assisted-documentation-disclaimer)
-12. [Limitations](#limitations)
-13. [License](#license)
-14. [How to Cite](#how-to-cite)
-
----
-
-## Project Structure
-
-```
-pharmalink-kg/
-├── similarities/                 # Structural drug similarity (Tanimoto / RDKit)
-│   ├── disease_similarity.csv    # Ontological similarity pairs
-│   └── structural_similarity.py  # Structural similarity pairs
-│
-├── kge/                          # Knowledge graph embedding pipeline
-│   └── kge_recommender.py        # Graph construction, training, CV, inference
-│
-├── benchmark/                    # Create benchmark datasets
-│   ├── build_hetionet_csv.csv    
-│   └── build_pharmacotherapydb_csv.py  
-|
-├── plots/                       
-│   └── plots.py        
-|
-├── standalone/                   # Option A: no Airflow, no MedJsonify
-│   ├── input/                    # place your own CSVs here
-│   |   ├── similar.csv           # Structural similarity pairs
-│   │   ├── indicated.csv         # (drug, relation, disease) triples
-│   │   └── contraindicated.csv   # (drug, relation, disease) triples
-│   ├── output/                   # results land here
-│   │   ├── ablation_results.csv  # Cross-validation + ablation metrics
-│   │   ├── recommendations.csv   # Top-k drug-disease recommendations
-│   │   └── benchmark/
-│   │       ├── kge_recommendations.csv  # Hetionet results
-│   │       └── kge_metrics.csv
-│   └── run_pharmalink.sh         # builds image, runs similarity + KGE
-│
-├── integrated/                   # Option B: with MedJsonify + Airflow
-│   ├── airflow/                  # Apache Airflow integration (optional)
-│   │   └── dags/
-│   │       ├── similarity_dag.py # DAG: structural similarity task
-│   │       ├── kge_dag.py        # DAG: KGE training and evaluation task
-│   │       └── pharmalink_dag.py # DAG: full pharmalink-kg pipeline
-│   └── start.sh                  # Full pipeline with Airflow + MedJsonify
-│
-├── Dockerfile                    # shared by both
-└── README.md
+```bash
+bash tools/run.sh <script.py> [arguments ...]
 ```
 
----
+`run.sh` runs the script in the `pharmalink-kg` image so that `pronto` (ontology parsing) imports and the files it writes belong to you (no `chmod`/`chown` afterwards). It runs as your user when it can; when pronto is installed where your user cannot read it, it runs as root in the container and then gives you back every file it created or changed under the current folder, so keep outputs under the folder you run it from. Anything under your home folder is visible inside the container; relative paths are relative to the folder you run it from. To use another image: `PHARMALINK_IMAGE=pharmalink-kg:v3-20261206 bash tools/run.sh ...`.
 
-## Key Features
+Each script also has its own Docker command at the top of the file.
 
-- **Two-score architecture**: indication score ranks candidates; contraindication score vetoes them independently — never blended into a single number
-- **Multi-relational KGE**: ComplEx and RotatE handle many-to-many drug-disease relations with shared entity embeddings across all relation types
-- **Structural similarity**: Tanimoto fingerprint similarity via RDKit and ChEBI web service, used as an auxiliary graph-densification relation
-- **Coverage-safe k-fold CV**: every entity appears in training in every fold; no orphaned entities, no data leakage
-- **Ablation study**: systematic removal of graph components to measure each relation's contribution
-- **Standalone or integrated**: works with any CSV source; optional MedJsonify integration for full FDA data ingestion
-- **Containerized**: fully Dockerized with no host dependencies beyond Docker
+If a run stops with `PermissionError` on an output file, that file was created earlier by a container running as another user. Check that it holds nothing you need, then `sudo chown -R $(id -u):$(id -g) <folder>` and run again.
 
----
+## Every release
 
-## Technologies
-
-| Technology | Purpose |
-|---|---|
-| PyKEEN | KGE model training and evaluation |
-| PyTorch | Underlying deep learning backend |
-| RDKit | Molecular fingerprint computation |
-| implicit | ALS and BPR baseline recommenders |
-| scikit-learn | Evaluation metrics |
-| Neo4j | Graph database (used with MedJsonify) |
-| Apache Airflow | Pipeline orchestration (optional) |
-| Docker | Containerization |
-| Python ≥ 3.11 | Core language |
-
----
-
-## Data Sources & Ontologies
-
-When used standalone, pharmalink-kg accepts any drug-disease CSV with columns `(drug,disease)`. When used with MedJsonify:
-
-| Source | Description |
-|---|---|
-| DailyMed | FDA-approved drug labeling |
-| Purple Book | FDA-licensed biological products |
-| Orange Book | FDA-approved drug products |
-
-### Ontologies
-
-| Ontology | Acronym | Purpose |
+| Script | What it does | Example |
 |---|---|---|
-| Disease Ontology | DOID | Human diseases |
-| ChEBI | CHEBI | Chemical entities |
-| Human Phenotype | HPO | Phenotypic features |
-| Orphanet | ORDO | Rare diseases |
+| `make_changelog.py` | Adds a dated entry to `CHANGELOG.txt` (CORD-19 style, newest first): CHANGES from a text file, SUMMARY computed (entities and pairs new/removed, why pairs were removed, similarities, obsolete IDs), optional NOTES; writes `changes/v<old>_to_v<new>/` (pair lists, `id_map.csv`). DOID:4 dropped as in the published counts. Rerun with the same date replaces the entry. | see below |
+| `verify_release.py` | Checks a release folder and prints PASS/FAIL with the numbers behind each CHANGES line: veto, provenance, drug/disease tables, similarity rules and meta, identifier forms, LF endings, splits, SHA256SUMS. Writes `verify_report.txt`. Exit 1 if a check fails. | `bash tools/run.sh verify_release.py release_v3` |
+| `make_manifest.py` | Writes `manifest.json` (every file with size, rows, SHA-256; inputs; code commits; images; package versions) and `SHA256SUMS`. No git in the image: pass commits with `--commit`. | `bash tools/run.sh make_manifest.py --release-dir release_v3 --version 3 --medjsonify /home/mpato/MedJsonify --pharmalink /home/mpato/pharmalink-kg --commit medjsonify=<hash> --commit pharmalink=<hash>` |
+| `results_table.py` | Reference results: mean ± std of MRR and Hits@10 per model and relation over seeds × folds; CSV and LaTeX rows. | `bash tools/run.sh results_table.py --output-root standalone/output --out release_notes/results_v3.csv` |
+| `check_folds.py` | Exported CV folds: triples per relation in train/test, overlaps, partition, entities removed by the min-degree filter. | `bash tools/run.sh check_folds.py standalone/folds_work/out/splits standalone/input/dataset` |
+| `audit_sample.py` | Manual label audit. `sample`: stratified sample (relation × vocabulary × support), one source label per pair with its section text, two blinded sheets and a key. `score`: precision with Wilson and stratum-weighted 95% intervals, qualifier loss, Cohen's kappa, items to adjudicate. Annotation rules: `AUDIT_GUIDE.md`. | `bash tools/run.sh audit_sample.py sample --export /home/mpato/MedJsonify/database/output --records /home/mpato/MedJsonify/jsonify/output/xml_files --per-relation 100 --double 50 --seed 20261210 --out release_notes/audit` then `bash tools/run.sh audit_sample.py score --dir release_notes/audit` |
+| `medic_overlap_v3.py` | Overlap with MeDIC: exact shared pairs, comparable subset (drug and disease in both), opposite relations, our DrugBank drugs absent from MeDIC; optional MONDO→DO mapping. | `bash tools/run.sh medic_overlap_v3.py --ours standalone/input/dataset --medic standalone/input/benchmark/medic --out release_notes/medic_overlap_v3 --mondo-owl standalone/ontologies/mondo_v2026-06-02.owl` |
 
----
-
-## Installation & Setup
-
-### Prerequisites
-
-- Docker
-- Git
-
-### Build the image
+`make_changelog.py`, version 3 (the date is the publication date):
 
 ```bash
-git clone https://github.com/<name>/pharmalink-kg.git
-cd pharmalink-kg
-sudo docker build -t pharmalink-kg:latest .
+O=standalone/ontologies
+bash tools/run.sh make_changelog.py --date YYYY-MM-DD --old-label 2 --new-label 3 \
+    --old-indicated v2/triples_indicated.csv --old-contraindicated v2/triples_contraindicated.csv \
+    --old-drug-sim v2/triples_drug_similar.csv --old-disease-sim v2/triples_disease_similar.csv \
+    --new-dir standalone/input/dataset \
+    --do $O/doid_v2026-06-30.owl --ordo $O/ORDO_en_4.9.owl --hp $O/hp_v2026-06-23.owl \
+    --changes release_notes/changes_v3.txt --notes release_notes/notes_v3.txt \
+    --pairs-dir release_v3/changes/v2_to_v3 --changelog release_v3/CHANGELOG.txt
 ```
 
-The Dockerfile clones MedJsonify internally and installs all dependencies - no local Python environment needed.
+Next version: `--old-label 3 --new-label 4`, the old files from `release_v3/`, the new ontology releases, `release_notes/changes_v4.txt`, `--pairs-dir release_v4/changes/v3_to_v4`, and `release_v4/CHANGELOG.txt` started as a copy of `release_v3/CHANGELOG.txt`. `changes_v<N>.txt` (one change per line) and `notes_v<N>.txt` are written by hand from the Git history (`git log --oneline v3.2.0..v3.3.0`) and the records; everything else is computed.
 
----
+## Checks made for version 3 (kept as a record)
 
-## Usage Guide
-
-### Option A — Standalone (no Airflow, no MedJsonify)
-
-Place your own `indicated.csv` and `contraindicated.csv` in `input/`:
-
-```
-input/indicated.csv        columns: drug, disease
-input/contraindicated.csv  columns: drug, disease
-```
-
-Then run:
-
-```bash
-bash standalone/run_pharmalink.sh
-```
-
-Results appear in `output/`.
-
-### Option B — With MedJsonify (copies FDA data automatically)
-
-```bash
-bash standalone/run_pharmalink.sh --from-medjsonify
-```
-
-This copies `indicated.csv` and `contraindicated.csv` from `../MedJsonify/database/output/` into `input/` and runs the full pipeline.
-
-### Option C — Full pipeline with Airflow
-
-```bash
-bash integrated/start.sh
-```
-
-Opens Airflow UI at `http://localhost:8081` (admin / admin). Trigger `pharmalink_dag` to run the complete pipeline including MedJsonify data ingestion, Neo4j population, graph export, similarity, and KGE.
-
-```
-Neo4j UI → http://localhost:7475  (neo4j / testpassword)
-```
-
-After every restart, fix permissions before triggering DAGs:
-
-```bash
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/jsonify/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/database/output/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/NER/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/input/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/output/
-```
-
----
-
-## Pipeline Workflow
-
-```
-┌─────────────────────────────────────────────────────────┐
-│  Option B/C only: MedJsonify ingestion                  │
-│  data_acquisition → converter → NER → neo4j_load        │
-│                                    ↓                    │
-│                            export_graph_to_csv          │
-│                    indicated.csv + contraindicated.csv  │
-└─────────────────────────┬───────────────────────────────┘
-                          │  (Option A: bring your own CSVs)
-                          ↓
-            structural_similarity.py
-                    similar.csv
-                          ↓
-              kge_recommender.py
-                          │
-              ┌───────────┼────────────┐
-              ↓           ↓            ↓
-     ablation_results  similar.csv  recommendations
-         .csv                           .csv
-```
-
----
-
-## Design Rationale
-
-### Two-score architecture
-
-Indication and contraindication scores are **never blended** into a single number. The indication score ranks candidates; the contraindication score vetoes them independently. This mirrors clinical reasoning: a confident contraindication signal excludes a pair regardless of how strong the positive evidence is.
-
-The veto threshold is calibrated from training data: `contraindication_threshold()` takes the p-th percentile of scores on known true contraindications. The default (10th percentile) is conservative — prefer false vetoes over false approvals.
-
-### Shared embedding space
-
-Both relations share one entity embedding table. The model learns a separate scoring function per relation, but drug and disease vectors are shared. Drug structural similarity edges (`shares_drug_class`) provide auxiliary signal that densifies the graph and improves embedding quality for low-degree drugs without contaminating the indication/contraindication evaluation.
-
-### Evaluation choices
-
-**Per-relation metrics only.** Pooled MRR across all relations is dominated by `shares_drug_class` (~80% of test triples, an easier task). Metrics are always reported per relation in isolation.
-
-**Disease-restricted candidate set.** Ranking against every entity (drugs included) inflates task size and produces misleadingly low MRR. `evaluate_per_relation()` restricts candidates to disease entities and evaluates only the tail-prediction direction.
-
-**Coverage-safe k-fold CV.** `coverage_safe_folds()` pins a minimal coverage set into every fold's training split. `filter_min_degree_signal_only()` applies degree filtering using only indication and contraindication edges so auxiliary similarity edges do not inflate drug degrees while starving disease nodes.
-
-### Ablation study
-
-Five configurations are evaluated systematically:
-
-| Experiment | Relations | Veto |
+| Script | What it did | Example |
 |---|---|---|
-| Full model | indicated + contraindicated + similarity | ✓ |
-| No drug similarity | indicated + contraindicated | ✓ |
-| No contraindication | indicated + similarity | ✗ |
-| No veto | indicated + contraindicated + similarity | ✗ |
-| Indication only | indicated | ✗ |
+| `descriptor_counts.py` | Export breakdown 5 Dec → v3.2 (excluded terms, salt-form duplicates, veto after merge), approval-year coverage, DOID:1205 counts, counts of a benchmark's four files. | `bash tools/run.sh descriptor_counts.py --export /home/mpato/MedJsonify/database/output --export-old /home/mpato/MedJsonify/database/output_20261205 --benchmark medic --benchmark-dir standalone/input/benchmark/medic` |
+| `descriptor_stats.py` | `similarity` (pairs at 1.0, degrees, HPO roots), `distmult` (runs below an MRR threshold), `v2sample` (sample of v2-only pairs with v3 label text). | `bash tools/run.sh descriptor_stats.py similarity --dataset standalone/input/dataset` |
+| `check_specific.py` | For the v2-only sample: does v3 have the same drug with a more specific disease? | `bash tools/run.sh check_specific.py release_notes/v2_only_sample.csv /home/mpato/MedJsonify/database/output` |
+| `count_spl_sections.py` | Which SPL sections (LOINC codes) the labels contain; PLR vs older Warnings/Precautions (for the future precaution relation). | `bash tools/run.sh count_spl_sections.py /home/mpato/MedJsonify/jsonify/input/xml_files --csv release_notes/spl_sections.csv` |
+| `patch_fold_export.py` | Added the optional fold export to a copy of `kge_recommender.py` (now in the repository). | `bash tools/run.sh patch_fold_export.py standalone/folds_work/kge/kge_recommender.py` |
+| `add_run_header.py` | Puts the Docker command at the top of every script here (run on the Mac). | `python3 tools/add_run_header.py tools` |
 
----
-
-## Key API
-
-`build_triples_factory(indicated_pairs, contraindicated_pairs, similar_pairs)`
-
-Returns a `TriplesFactory` from three edge lists of `(drug_id, disease_id)` tuples. Node identifiers are arbitrary strings (CHEBI IDs, DOID IDs, drug names, etc.).
-
-`train_recommender(tf, model_name, embedding_dim, num_epochs)`
-
-Splits the graph 80/20 and trains a PyKEEN model. Returns a `TrainedRecommender` dataclass. Falls back to full-graph training if the split is not feasible.
-
-`recommend_for_drug(rec, drug, candidate_diseases, veto_threshold, only_novel, top_k)`
-
-Returns a DataFrame ranked by `indicated_score` with columns: `disease`, `indicated_score`, `contraindicated_score`, `vetoed`, `recommended`.
-
-`cross_validate(tf, k, min_degree, models, relations, use_veto, ...)`
-
-Returns mean ± std MRR, Hits@10, P@k, R@k, NDCG@k per relation and model across k coverage-safe folds. Includes ALS and BPR baselines on the same folds.
-
-`evaluate_per_relation(rec, disease_ids)`
-
-Returns per-relation MRR, Hits@10, AMRI, Z-MRR, P@k, R@k, NDCG@k on the held-out test split.
-
----
-
-## Troubleshooting
-
-1. Permission denied on mounted directories
-
-After every container restart:
-
-```bash
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/jsonify/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/database/output/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/dags/NER/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/input/
-sudo docker exec -u root airflow-webserver chmod -R 777 /opt/airflow/output/
-```
-
-2. UTF-8 encoding errors on CSV files
-
-FDA Purple Book CSVs use Windows-1252 encoding. The pipeline handles this
-automatically in `tasks.py` before calling `convert_all_files()`. No manual
-intervention needed.
-
-3. Neo4j empty after rebuild
-
-Neo4j data persists in a Docker volume (`neo4j-data`). If empty after rebuild,
-do not stop Neo4j — rerun only `medjsonify_dag` from the `load_to_neo4j` task
-in the Airflow UI.
-
-4. Output files not visible on host
-
-Check which path is volume-mounted:
-
-```bash
-sudo docker inspect airflow-webserver | grep -A3 "Mounts"
-```
-
-Write output to the mounted path explicitly using `--output-dir`.
-
-5. Module not found errors
-
-All dependencies are installed in the Docker image. If a module is missing, add it to the `pip install` block in `Dockerfile` and rebuild:
-
-```bash
-sudo docker build -t pharmalink-kg:latest .
-```
-
-6. Container name already in use
-
-```bash
-sudo docker rm airflow-webserver airflow-scheduler 2>/dev/null || true
-```
-
-Then rerun `start.sh` steps 7 and 8 only (do not stop Postgres or Neo4j).
-
----
-
-## Limitations
-
-- **Transductive only.** Models learn embeddings by ID. A drug or disease never seen in training cannot be scored at inference time. Inductive models with molecular features are required for cold-start generalization.
-- **No calibration.** KGE scores are not probabilities. The veto threshold is rank-calibrated within the model's own score distribution.
-- **Metric variance.** On small graphs, variance across folds is high — always report mean ± std, never a single split number.
-- **Clinical disclaimer.** Recommendations produced by this system are for research purposes only and must not be used for any medical decision.
-
----
-
-## AI-Assisted Documentation Disclaimer
-
-The scientific ideas, methodology, and code logic in this repository are entirely the work of the authors, who take full responsibility for their content, correctness, and any conclusions drawn from them. 
-
-Claude (Anthropic) was used only as a writing aid to help draft and refine code comments, docstrings, and README text, based on prompts written by the authors. All prompts were authored by the project team, and all AI-generated text was reviewed, edited, and verified by a human author prior to being committed. 
-
-AI assistance was limited to improving the clarity and readability of existing documentation — it did not originate the research idea, design decisions, or implementation choices, all of which remain the sole responsibility of the authors. 
-
----
-
-## License
-
-MIT License — see `LICENSE` for details.
-
----
-
-## How to Cite
-
-If you use pharmalink-kg in your research, please cite:
-
-```bibtex
-@software{pharmalink_kg2026,
-  title  = {pharmalink-kg: Knowledge Graph Embedding for Drug-Disease Prediction},
-  year   = {2025},
-  author = {},
-  url    = {}
-}
-```
+Related, in MedJsonify: `database/vetoed_pairs.py` (pairs removed by the contraindication veto, read from the Neo4j graph; run with `bash standalone/run_medjsonify.sh --network medjsonify-standalone --shell 'python3 /opt/airflow/dags/database/vetoed_pairs.py --out /opt/airflow/dags/database/output/veto --n 20'`).

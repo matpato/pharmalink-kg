@@ -960,7 +960,26 @@ def coverage_safe_folds(
         splits.append((train_tf, test_tf))
     return splits
 
-
+def _export_folds(folds, tf, k, random_seed):
+    """v3.1 (Dec 2026): write each fold as head,relation,tail CSV files with the original
+    identifiers, only when PHARMALINK_SPLITS_DIR is set. Changes no result."""
+    base = os.environ.get("PHARMALINK_SPLITS_DIR")
+    if not base:
+        return
+    out = Path(base) / f"seed_{random_seed}" / f"k{k}"
+    out.mkdir(parents=True, exist_ok=True)
+    ent, rel = tf.entity_id_to_label, tf.relation_id_to_label
+    for i, (train_tf, test_tf) in enumerate(folds):
+        for name, part in (("train", train_tf), ("test", test_tf)):
+            path = out / f"fold_{i}_{name}.csv"
+            if path.exists():            # folds are shared by all models of a run: write once
+                continue
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = _csv.writer(f, lineterminator="\n")
+                w.writerow(["head", "relation", "tail"])
+                w.writerows((ent[h], rel[r], ent[t]) for h, r, t in part.mapped_triples.tolist())
+    print(f"Folds written to {out}")
+    
 def cross_validate(
     tf: TriplesFactory,
     relations: list[str] | None = None,
@@ -1041,6 +1060,7 @@ def cross_validate(
     # exit()
     # Step 3 — everything else unchanged, uses filtered which is now experiment-aware
     folds = coverage_safe_folds(filtered, k=k, random_state=random_seed)
+    _export_folds(folds, filtered, k, random_seed)       # v3.1: write the folds (opt-in)
     per_fold = []
     per_fold_degree = []
 

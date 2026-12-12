@@ -66,7 +66,7 @@ def compute_similarity_task(**kwargs):
     """
     Compute pairwise structural similarity between CHEBI drugs and write similar.csv.
     """
-    from similarities.structural_similarity import compute_similar_csv
+    from similarities.drugs_similarity import compute_similar_csv
 
     indicated_csv       = os.path.join(INPUT_DIR,  'indicated.csv')
     contraindicated_csv = os.path.join(INPUT_DIR,  'contraindicated.csv')

@@ -139,7 +139,7 @@ def validate_similarity_inputs(**kwargs):
 
 
 def compute_structural_similarity(**kwargs):
-    from similarities.structural_similarity import compute_similar_csv
+    from similarities.drugs_similarity import compute_similar_csv
 
     result = compute_similar_csv(
         indicated_csv=os.path.join(INPUT_DIR,  'indicated.csv'),

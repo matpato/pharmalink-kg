@@ -50,12 +50,12 @@ from pathlib import Path
 import pandas as pd
 
 # --- reuse existing scripts from similarities/ --------------------------- #
-# similarities isn't mounted alongside this file (only ids is, per the
+# similarities isn't mounted alongside this file (only 05_ids is, per the
 # docker run command), so it has to be resolved separately. SIMILARITIES_DIR
 # lets the caller point at wherever it's actually mounted; the default assumes
 # it's mounted as a sibling of this script's own directory inside the
 # container (e.g. -v $PHARMALINK/similarities:/opt/airflow/dags/similarities
-# alongside -v $PHARMALINK/ids:/opt/airflow/dags/ids).
+# alongside -v $PHARMALINK/05_ids:/opt/airflow/dags/ids).
 
 _SIMILARITIES_DIR = os.environ.get(
     "SIMILARITIES_DIR",
