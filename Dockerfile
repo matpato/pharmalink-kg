@@ -58,6 +58,9 @@ RUN pip install duckdb --break-system-packages
 COPY requirements.txt /opt/airflow/requirements.txt
 RUN pip install --no-cache-dir -r /opt/airflow/requirements.txt
 
+COPY standalone/ontologies/ontologies.lock standalone/fetch_ontologies.sh /opt/ontologies/
+RUN bash /opt/ontologies/fetch_ontologies.sh /opt/ontologies/ontologies.lock /opt/ontologies
+
 RUN python -c "import nltk; \
     nltk.download('punkt', quiet=True); \
     nltk.download('punkt_tab', quiet=True); \
