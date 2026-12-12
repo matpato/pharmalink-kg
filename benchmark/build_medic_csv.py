@@ -104,6 +104,7 @@ def build_medic_drug_map(medic_drug_csv: str) -> dict:
 
     id_map = {}
     rows_with_drugbank = 0
+    multi_db_rows = 0
     total_rows = 0
 
     for _, row in df.iterrows():
@@ -122,11 +123,13 @@ def build_medic_drug_map(medic_drug_csv: str) -> dict:
 
         all_ids = {a.strip() for a in alt_ids if a and a.strip()} | {curie}
 
-        drugbank_id = None
-        for aid in all_ids:
-            if aid.upper().startswith("DRUGBANK:"):
-                drugbank_id = aid.split(":", 1)[1].strip()
-                break
+        # Deterministic (fix 9 Dec 2026): all_ids is a set, whose order changes with Python's hash
+        # randomisation, so the old loop picked a random DrugBank ID when a MeDIC row has several
+        # (merged products, e.g. trastuzumab DB00072 / DB05773 / DB14962). Take the lowest ID.
+        dbs = sorted({a.split(":", 1)[1].strip() for a in all_ids if a.upper().startswith("DRUGBANK:")})
+        drugbank_id = dbs[0] if dbs else None
+        if len(dbs) > 1:
+            multi_db_rows += 1
 
         if drugbank_id:
             resolved = drugbank_id  # DrugBank's own native format, e.g. DB16650
@@ -138,8 +141,8 @@ def build_medic_drug_map(medic_drug_csv: str) -> dict:
             id_map.setdefault(aid, resolved)
             id_map.setdefault(_to_underscore(aid), resolved)
 
-    print(f"MEDIC drug list: {total_rows} drug(s), {rows_with_drugbank} with a DrugBank id, "
-          f"{len(id_map)} total id->id mapping(s) indexed")
+    print(f"MEDIC drug list: {total_rows} drug(s), {rows_with_drugbank} with a DrugBank id "
+          f"({multi_db_rows} with several: lowest DrugBank ID used), {len(id_map)} total id->id mapping(s) indexed")
     return id_map
 
 

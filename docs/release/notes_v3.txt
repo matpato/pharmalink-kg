@@ -1,0 +1,22 @@
+Removed pairs whose drug and disease are both still in version 3 (325 indicated, 69 contraindicated) were
+checked against the version 3 labels on a random sample of 20 (changes/v2_to_v3/v2_only_sample.csv):
+  9 more specific condition linked by the longest match (e.g. ichthyosis vulgaris rather than ichthyosis)
+  5 version 2 pair from a "not indicated" statement or a description of the patients
+  3 removed by the contraindication veto
+  2 disease not mentioned in the version 3 labels of the drug
+  1 unexplained
+No pair was missed by version 3 recognition; 8 of the 20 version 2 pairs were not stated in the label.
+
+Sections present in the 5,688 version 3 labels (LOINC code; 0 labels could not be parsed; tools/count_spl_sections.py):
+  34067-9  Indications and Usage                    5,590  (98.3%)
+  34070-3  Contraindications                        5,578  (98.1%)
+  43685-7  Warnings and Precautions (PLR)           3,677  (64.6%)
+  34071-1  Warnings (older format)                  1,816  (31.9%)
+  42232-9  Precautions (older format)               1,900  (33.4%)
+  34066-1  Boxed Warning                            2,140  (37.6%)
+  43684-0  Use in Specific Populations (PLR)        3,692  (64.9%)
+  34084-4  Adverse Reactions                        5,577  (98.0%)
+Warnings format: PLR only 3,660 (64.3%); older format only 1,918 (33.7%); both 17 (0.3%); no warnings section 93 (1.6%).
+Version 3 uses only Indications and Usage and Contraindications. The other sections are counted for a future
+precaution relation: about a third of the labels use the older Warnings/Precautions format, so that relation needs
+both formats.

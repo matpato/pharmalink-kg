@@ -1,0 +1,63 @@
+2026-12-15
+
+---CHANGES---
+* new label window: DailyMed monthly updates April-June 2026, prescription labels, retrieved 2026-07-24 (5,688 labels; version 2: 2,009 labels, May 2025); one version per SPL set ID (highest version, then latest effective time)
+* added approval years and administration routes from the Orange Book and Purple Book (June 2026); FAERS is not used
+* pinned ontology releases, the same files for recognition and similarity: DO 2026-06-30, HPO 2026-06-23, ORDO 4.9, ChEBI Lite 253; DrugBank vocabulary 5.1.13 (version 2: DO and ORDO downloaded live, release not recorded)
+* drugs linked to active ingredients only (SPL class codes ACTIB, ACTIM, ACTIR); inactive ingredients dropped
+* section text includes subsections; "not indicated" statements and patient-population text removed before recognition
+* diseases looked up in DO, then ORDO, then HPO (HPO new: phenotypic-abnormality terms only); longest match per ontology
+* drugs: DrugBank, ChEBI fallback (version 2: PubChem fallback); 6 ChEBI salt or solvate forms mapped to their DrugBank drug
+* clean-up: ontology roots and direct children, 27 ORDO gene/protein classes, DOID:14566, ambiguous short mentions removed
+* contraindication veto: a pair both indicated and contraindicated is kept as contraindicated only (version 2 kept both); the 167 removed indications are listed in vetoed_pairs.csv
+* added provenance files: every pair linked to its source labels (set ID, version, effective time, monthly update)
+* added drugs.csv and diseases.csv with names (DrugBank common name or ChEBI label; ontology label) and the matched label text
+* drug similarity: RDKit Tanimoto >= 0.7 on the largest carbon-containing fragment; molecules without carbon or with fewer than 6 heavy atoms excluded (version 2: whole molecules)
+* disease similarity: Jaccard over ancestors within DO, ORDO or HPO; root and direct children removed from the ancestor sets
+* identifiers in one form per prefix (DB00182, CHEBI:2679, DOID:9352, HP:0000752, Orphanet_537); similarity files use exactly the identifiers of the clinical files; LF line endings (version 2: CRLF)
+* added cross-validation folds (splits/), manifest.json and SHA256SUMS
+* pair-level differences from version 2 in changes/v2_to_v3/ (pairs_only_old.csv, pairs_only_new.csv, pairs_both.csv, id_map.csv, v2_only_sample.csv)
+
+---SUMMARY---
+version 3 (previous: version 2)
+drugs: 997 (new: 514, removed: 78)
+diseases: 1146 (new: 522, removed: 88)
+
+is indicated: 3955 pairs (new: 2492, removed: 1086)
+  removed pairs, drug not in version 3: 497 (PubChem-only drugs: 168)
+  removed pairs, disease not in version 3: 222
+  removed pairs, drug and disease in the same relation of version 3: 325
+is contraindicated: 3161 pairs (new: 2176, removed: 395)
+  removed pairs, drug not in version 3: 233 (PubChem-only drugs: 157)
+  removed pairs, disease not in version 3: 76
+  removed pairs, drug and disease in the same relation of version 3: 69
+pairs both indicated and contraindicated: 0 (version 2: 99)
+drug similarity: 1025 pairs (new: 744, removed: 87)
+disease similarity: 400 pairs (new: 207, removed: 296)
+version 2 disease IDs obsolete in the version 3 ontology releases: 19 (mapped to a replacement: 0); not found: 0
+
+---NOTES---
+Removed pairs whose drug and disease are both still in version 3 (325 indicated, 69 contraindicated) were
+checked against the version 3 labels on a random sample of 20 (changes/v2_to_v3/v2_only_sample.csv):
+  9 more specific condition linked by the longest match (e.g. ichthyosis vulgaris rather than ichthyosis)
+  5 version 2 pair from a "not indicated" statement or a description of the patients
+  3 removed by the contraindication veto
+  2 disease not mentioned in the version 3 labels of the drug
+  1 unexplained
+No pair was missed by version 3 recognition; 8 of the 20 version 2 pairs were not stated in the label.
+
+Sections present in the 5,688 version 3 labels (LOINC code; 0 labels could not be parsed; tools/count_spl_sections.py):
+  34067-9  Indications and Usage                    5,590  (98.3%)
+  34070-3  Contraindications                        5,578  (98.1%)
+  43685-7  Warnings and Precautions (PLR)           3,677  (64.6%)
+  34071-1  Warnings (older format)                  1,816  (31.9%)
+  42232-9  Precautions (older format)               1,900  (33.4%)
+  34066-1  Boxed Warning                            2,140  (37.6%)
+  43684-0  Use in Specific Populations (PLR)        3,692  (64.9%)
+  34084-4  Adverse Reactions                        5,577  (98.0%)
+Warnings format: PLR only 3,660 (64.3%); older format only 1,918 (33.7%); both 17 (0.3%); no warnings section 93 (1.6%).
+Version 3 uses only Indications and Usage and Contraindications. The other sections are counted for a future
+precaution relation: about a third of the labels use the older Warnings/Precautions format, so that relation needs
+both formats.
+
+---------------------------

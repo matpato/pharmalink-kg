@@ -69,6 +69,8 @@ SMILES_PROPS = "SMILES,ConnectivitySMILES,IsomericSMILES,CanonicalSMILES"
 def _read_relation(path: str) -> pd.DataFrame:
     """Two or more columns (drug, disease, ...); header detected and dropped."""
     df = pd.read_csv(path, header=None, dtype=str)
+    # In future header like drug_v3,disease_v3 substitute by:
+    # if str(df.iloc[0, 0]).strip().lower() in {"drug:code", "drug", "head"}:
     if not any(c.isdigit() for c in str(df.iloc[0, 0]) + str(df.iloc[0, 1])):
         df = df.iloc[1:].reset_index(drop=True)
     return df
@@ -326,9 +328,13 @@ def compute_similar_csv(indicated_csv, contraindicated_csv, output_path,
     df = df[["drugsA", "drugsB", "drugsA_label", "drugsB_label", "tanimoto", "morgan", "method"]]
     from pharmalink_ids import id_forms, in_input_form
     forms = id_forms(indicated_csv, contraindicated_csv)
+    
     for col in ("drugsA", "drugsB"):
         df[col] = df[col].map(lambda d: in_input_form(d, forms))
 
+    rev = df.rename(columns={"drugsA": "drugsB", "drugsB": "drugsA",
+                             "drugsA_label": "drugsB_label", "drugsB_label": "drugsA_label"})
+    df = pd.concat([df, rev[df.columns]], ignore_index=True).drop_duplicates(["drugsA", "drugsB"])
     os.makedirs(Path(output_path).parent, exist_ok=True)
     df.to_csv(output_path, index=False, lineterminator="\n")
     meta = {"threshold": threshold, "drugs": len(all_ids), "drugs_by_vocabulary": kinds,

@@ -142,3 +142,49 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
+
+
+"""
+sudo docker run --rm --entrypoint python3 \
+  -v $PHARMALINK/standalone/input:/data -v $PHARMALINK/standalone/output:/output \
+  -v $PHARMALINK/benchmark:/code pharmalink-kg:latest /code/medic_overlap.py \
+  --pl-ind /data/dataset/indicated.csv --pl-con /data/dataset/contraindicated.csv \
+  --me-ind /data/benchmark/medic/medic_indicated.csv --me-con /data/benchmark/medic/medic_contraindicated.csv \
+  --out /output/medic_overlap
+
+
+OUTPUT:  
+
+
+Excluded root terms: ['DOID:4']  -> PharmaLinkDB pairs 2549 indicated / 1380 contraindicated (Table 1: 2,549 / 1,380)
+== ID vocabularies ==
+  PharmaLinkDB drugs        561  {'DRUGBANK': 512, 'PUBCHEM': 49}
+  MeDIC drugs              1838  {'DRUGBANK': 1498, 'RXCUI': 208, 'PUBCHEM.COMPOUND': 53, 'CHEBI': 37, 'UNII': 25, 'UMLS': 10, 'MESH': 4, 'CHEMBL.COMPOUND': 3}
+  PharmaLinkDB diseases     712  {'DOID': 659, 'ORPHANET': 53}
+  MeDIC diseases           1989  {'DOID': 834, 'MONDO': 749, 'HP': 259, 'ORPHANET': 147}
+
+== Entity overlap ==
+  drugs    shared   405 / PharmaLinkDB 561 / MeDIC 1838
+  diseases shared   329 / PharmaLinkDB 712 / MeDIC 1989
+  PharmaLinkDB DrugBank drugs absent from MeDIC (same ID system, so a fair comparison): 107 of 512
+  PharmaLinkDB pairs on those drugs: 552 indicated, 248 contraindicated
+
+== Pair overlap ==
+  indicated: PharmaLinkDB 2549, MeDIC 6777, shared 574 (22.5% of PharmaLinkDB)
+    comparable subset (both entities in the other resource): PharmaLinkDB 744 pairs, 77.2% also in MeDIC; MeDIC 932 pairs, 61.6% also in PharmaLinkDB
+  contraindicated: PharmaLinkDB 1380, MeDIC 2797, shared 154 (11.2% of PharmaLinkDB)
+    comparable subset (both entities in the other resource): PharmaLinkDB 252 pairs, 61.1% also in MeDIC; MeDIC 247 pairs, 62.3% also in PharmaLinkDB
+
+== Cross-relation conflicts ==
+  indicated in PharmaLinkDB, contraindicated in MeDIC: 14
+  contraindicated in PharmaLinkDB, indicated in MeDIC: 13
+
+Saved /output/medic_overlap/overlap_summary.csv and per-relation pair lists.
+
+
+sudo docker run --rm --entrypoint python3 pharmalink-kg:latest -c "from importlib.metadata import version; import pykeen.models as m; print(version('pykeen'), m.ComplEx.loss_default.__name__, m.RotatE.loss_default.__name__, m.DistMult.loss_default.__name__)"
+
+OUTPUT:
+1.11.1 SoftplusLoss MarginRankingLoss MarginRankingLoss
+
+"""

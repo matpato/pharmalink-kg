@@ -1,57 +1,32 @@
 """
 build_hetionet_csv.py
-=========================
-Downloads Hetionet v1.0 and produces four CSV files for kg_recommender.py:
+=====================
+Builds the Hetionet v1.0 benchmark files used by kg_recommender.py.
 
-    hetionet_indicated.csv          CtD   Compound treats Disease       755 edges
-    hetionet_contraindicated.csv    CpD   Compound palliates Disease    390 edges
-    hetionet_compound_sim.csv       CrC   Compound resembles Compound  6486 * 2 (both dirs)
-    hetionet_disease_sim.csv        DrD   Disease resembles Disease      543 * 2 (both dirs)
+    hetionet_indicated.csv     CtD  Compound treats Disease          755 rows   -> is_indicated
+    hetionet_symptomatic.csv   CpD  Compound palliates Disease       390 rows   -> is_symptomatic
+    hetionet_compound_sim.csv  CrC  Compound resembles Compound    2 x 6,486 rows (both directions)
+    hetionet_disease_sim.csv   DrD  Disease resembles Disease      2 x   543 rows (both directions)
+    hetionet_manifest.json     provenance: source SHA-256, metaedge, row count and SHA-256 per file
+    hetionet_id_to_name.json   identifier -> human-readable name (for reporting only)
 
-All files have two columns, no header: head, tail  (human-readable names).
+Each CSV has two columns and no header: head, tail, as bare Hetionet
+identifiers (DrugBank IDs such as DB00997; Disease Ontology IDs such as
+DOID:363).
 
-CrC / DrD are stored in Hetionet as one canonical direction per pair
-(undirected convention). Both directions are written so pykeen's
-TriplesFactory treats them as two directed edges, matching the
-`similar_pairs` convention.
+Relation semantics
+------------------
+Hetionet v1.0 has no contraindication metaedge. Its two compound-disease
+relations are both therapeutic: CtD (treats) and CpD (palliates). This script
+therefore produces no contraindication file. The Hetionet benchmark is used
+for indication (CtD) and palliative (CpD) ranking only, and rank-then-veto is
+not applied to it. CpD maps to is_symptomatic because Hetionet derived CtD and
+CpD from PharmacotherapyDB's disease-modifying and symptomatic labels.
 
+Earlier versions of this script wrote CpD to hetionet_contraindicated.csv as a
+structural proxy for a second clinical relation. That file name described a
+semantics the content does not have; it is now hetionet_symptomatic.csv.
 
-Each CSV has two columns and NO header:  drug, disease
-Both columns use human-readable names (DrugBank name / DOID disease name)
-from the hetionet-v1.0-nodes.tsv lookup table.
- 
-NOTE ON CONTRAINDICATIONS IN HETIONET
---------------------------------------
-Hetionet v1.0 contains NO "Compound causes Disease" (CcD) edge type; that
-relation simply does not exist in the dataset.  The 24 metaedges present are:
-  CtD  -- Compound treats Disease        (755 edges)  <-- is_indicated
-  CpD  -- Compound palliates Disease     (390 edges)  <-- closest proxy
-  CcSE -- Compound causes Side Effect    (138,944 edges, targets Side Effects)
- 
-For benchmark you therefore have two options:
- 
-  Option A (recommended for benchmarking with kg_recommender.py):
-    Use CtD as is_indicated and leave is_contraindicated empty / omit it.
-    Train a single-relation KGE on the CtD subgraph and report filtered MRR
-    and Hits@10.  This is what virtually all prior work (e.g. PharmKG,
-    Re-purpos-eNet) actually does on Hetionet.
- 
-  Option B (preserve the two-relation schema):
-    Use CtD as is_indicated and CpD as is_contraindicated.  CpD encodes
-    palliative (symptom-relief) rather than curative use, so the semantic
-    is not a perfect contraindication, but it is a structurally different
-    and disjoint relation from CtD, which at least lets you exercise the
-    dual-relation pipeline.  Clearly disclose this choice in the paper.
- 
-  Option C (if need clinical contraindications):
-    Augment Hetionet with SIDER or OFFSIDES side-effect data filtered to
-    disease-level contraindications, or use PharmKG which adds a richer
-    set of drug-disease edge types.  This is out of scope for a benchmark
-    that just "confirms the correctness of our setup."
- 
-This script produces CSV files for both Option A and Option B so you can
-choose at experiment time.
- 
 Reproducibility
 ---------------
 Inputs are pinned to the v1.0.0 release tag and the edge file is checked
@@ -78,9 +53,6 @@ sudo docker run --rm --entrypoint python3 \
     --output-dir /check \
     --verify-against /data/benchmark/hetionet \
     --pdb-sym /data/benchmark/pharmacotherapydb/pharmacotherapydb_sym.csv
- 
-Downloads approx. 12 MB (the gzipped edges SIF) and the nodes TSV.
-Requires only: pandas, requests (standard library urllib used instead).
 """
 
 from __future__ import annotations   # allows the type hints on Python 3.7+

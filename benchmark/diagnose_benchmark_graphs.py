@@ -256,3 +256,178 @@ print("Note: PharmacotherapyDB's borrowed file is taken from", het,
       "-- if your config resolved it elsewhere, tell me.")
 
 
+
+
+"""
+OUTPUT:
+
+Loader: verbatim copy of kge_recommender.py functions
+========================================================================
+HETIONET (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+  is_indicated       hetionet_indicated.csv                 on disk    755 | loaded    754 | diseases: DOID:=77
+  is_contraindicated hetionet_contraindicated.csv           on disk    390 | loaded    389 | diseases: DOID:=50
+  drug_similar       hetionet_compound_sim.csv              on disk  12972 | loaded  25944 | ids: DB=1281
+  disease_similar    hetionet_disease_sim.csv               on disk   1086 | loaded   2172 | ids: DOID:=129
+
+  Unique drugs (clinical): 551   Unique diseases (clinical): 91
+  diseases of is_indicated     also in drug_similar    :    0 of 77
+  diseases of is_indicated     also in disease_similar :   74 of 77
+  diseases of is_contraindicated also in drug_similar    :    0 of 50
+  diseases of is_contraindicated also in disease_similar :   49 of 50
+  pairs shared by is_indicated and is_contraindicated: 0
+
+  Triples (with duplicates): 29259 | unique: 15201 | entities: 1503
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+========================================================================
+PHARMACOTHERAPYDB (as loaded by load_graded_pairs_from_csvs)
+========================================================================
+  is_disease_modifying pharmacotherapydb_dm.csv               on disk    755 | loaded    754 | diseases: DOID:=77
+  is_symptomatic     pharmacotherapydb_sym.csv              on disk    390 | loaded    389 | diseases: DOID:=50
+  is_contraindicated hetionet_contraindicated.csv           on disk    390 | loaded    389 | diseases: DOID:=50
+  drug_similar       pharmacotherapydb_compound_sim.csv     on disk    439 | loaded    876 | ids: DB=280
+  disease_similar    pharmacotherapydb_disease_sim.csv      on disk     12 | loaded     12 | ids: DOID:=12
+
+  Unique drugs (clinical): 550   Unique diseases (clinical): 91
+  diseases of is_disease_modifying also in drug_similar    :    0 of 77
+  diseases of is_disease_modifying also in disease_similar :   11 of 77
+  diseases of is_symptomatic   also in drug_similar    :    0 of 50
+  diseases of is_symptomatic   also in disease_similar :    6 of 50
+  diseases of is_contraindicated also in drug_similar    :    0 of 50
+  diseases of is_contraindicated also in disease_similar :    6 of 50
+  pairs shared by is_disease_modifying and is_symptomatic: 0
+  pairs shared by is_disease_modifying and is_contraindicated: 0
+  pairs shared by is_symptomatic and is_contraindicated: 388
+
+  Triples (with duplicates): 2420 | unique: 2420 | entities: 641
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+========================================================================
+PHARMALINKDB (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+/data/dataset/indicated.csv: removed 172 row(s) referencing DO root term DOID:4
+  is_indicated       indicated.csv                          on disk   2722 | loaded   2549 | diseases: DOID:=583, Orphanet_=45
+/data/dataset/contraindicated.csv: removed 60 row(s) referencing DO root term DOID:4
+  is_contraindicated contraindicated.csv                    on disk   1441 | loaded   1380 | diseases: DOID:=211, Orphanet_=11
+  drug_similar       drug_similar.csv                       on disk    369 | loaded   1472 | ids: DB=188
+  disease_similar    disease_similar.csv                    on disk    979 | loaded   1956 | ids: DOID:=384, Orphanet_=2
+
+  Unique drugs (clinical): 561   Unique diseases (clinical): 712
+  diseases of is_indicated     also in drug_similar    :    0 of 628
+  diseases of is_indicated     also in disease_similar :  329 of 628
+  diseases of is_contraindicated also in drug_similar    :    0 of 222
+  diseases of is_contraindicated also in disease_similar :  142 of 222
+  pairs shared by is_indicated and is_contraindicated: 99
+
+  Triples (with duplicates): 7357 | unique: 5643 | entities: 1273
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+========================================================================
+MEDIC (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+  is_indicated       medic_indicated.csv                    on disk   6777 | loaded   6776 | diseases: DOID:=740, HP:=210, MONDO:=651, Orphanet_=138
+  is_contraindicated medic_contraindicated.csv              on disk   2797 | loaded   2796 | diseases: DOID:=221, HP:=82, MONDO:=253, Orphanet_=25
+  drug_similar       medic_compound_sim.csv                 on disk    302 | loaded    604 | ids: CHEBI_=7, DB=192, PUBCHEM=13, UNII_=3
+  disease_similar    medic_disease_sim.csv                  on disk   3229 | loaded  12912 | ids: DOID:=453, HP:=120, MONDO:=658, Orphanet_=2
+
+  Unique drugs (clinical): 1838   Unique diseases (clinical): 1989
+  diseases of is_indicated     also in drug_similar    :    0 of 1739
+  diseases of is_indicated     also in disease_similar : 1079 of 1739
+  diseases of is_contraindicated also in drug_similar    :    0 of 581
+  diseases of is_contraindicated also in disease_similar :  395 of 581
+  pairs shared by is_indicated and is_contraindicated: 70
+
+  Triples (with duplicates): 23088 | unique: 16330 | entities: 3827
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+Note: PharmacotherapyDB's borrowed file is taken from /data/benchmark/hetionet -- if your config resolved it elsewhere, tell me.
+"""
+
+
+"""
+FROM ORIGINAL
+
+Loader: verbatim copy of kge_recommender.py functions
+========================================================================
+HETIONET (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+  is_indicated       hetionet_indicated.csv                 on disk    755 | loaded    754 | diseases: DOID:=77
+  is_contraindicated hetionet_contraindicated.csv           on disk    390 | loaded    389 | diseases: DOID_=50
+  drug_similar       hetionet_compound_sim.csv              on disk  12972 | loaded  25944 | ids: DB=1281
+  disease_similar    hetionet_disease_sim.csv               on disk   1086 | loaded   2172 | ids: DOID_=129
+
+  Unique drugs (clinical): 551   Unique diseases (clinical): 127
+  diseases of is_indicated     also in drug_similar    :    0 of 77
+  diseases of is_indicated     also in disease_similar :    0 of 77
+  diseases of is_contraindicated also in drug_similar    :    0 of 50
+  diseases of is_contraindicated also in disease_similar :   49 of 50
+  pairs shared by is_indicated and is_contraindicated: 0
+
+  Triples (with duplicates): 29259 | unique: 15201 | entities: 1578
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 75
+
+========================================================================
+PHARMACOTHERAPYDB (as loaded by load_graded_pairs_from_csvs)
+========================================================================
+  is_disease_modifying pharmacotherapydb_dm.csv               on disk    755 | loaded    754 | diseases: DOID:=77
+  is_symptomatic     pharmacotherapydb_sym.csv              on disk    390 | loaded    389 | diseases: DOID:=50
+  is_contraindicated hetionet_contraindicated.csv           on disk    390 | loaded    389 | diseases: DOID_=50
+  drug_similar       pharmacotherapydb_compound_sim.csv     on disk    439 | loaded    876 | ids: DB=280
+  disease_similar    pharmacotherapydb_disease_sim.csv      on disk     12 | loaded     12 | ids: DOID:=12
+
+  Unique drugs (clinical): 550   Unique diseases (clinical): 141
+  diseases of is_disease_modifying also in drug_similar    :    0 of 77
+  diseases of is_disease_modifying also in disease_similar :   11 of 77
+  diseases of is_symptomatic   also in drug_similar    :    0 of 50
+  diseases of is_symptomatic   also in disease_similar :    6 of 50
+  diseases of is_contraindicated also in drug_similar    :    0 of 50
+  diseases of is_contraindicated also in disease_similar :    0 of 50
+  pairs shared by is_disease_modifying and is_symptomatic: 0
+  pairs shared by is_disease_modifying and is_contraindicated: 0
+  pairs shared by is_symptomatic and is_contraindicated: 0
+
+  Triples (with duplicates): 2420 | unique: 2420 | entities: 691
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 50
+
+========================================================================
+PHARMALINKDB (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+/data/dataset/indicated.csv: removed 172 row(s) referencing DO root term DOID:4
+  is_indicated       indicated.csv                          on disk   2722 | loaded   2549 | diseases: DOID_=583, Orphanet_=45
+/data/dataset/contraindicated.csv: removed 60 row(s) referencing DO root term DOID:4
+  is_contraindicated contraindicated.csv                    on disk   1441 | loaded   1380 | diseases: DOID_=211, Orphanet_=11
+  drug_similar       drug_similar.csv                       on disk    369 | loaded   1472 | ids: DB=188
+  disease_similar    disease_similar.csv                    on disk    979 | loaded   1956 | ids: DOID_=384, Orphanet_=2
+
+  Unique drugs (clinical): 561   Unique diseases (clinical): 712
+  diseases of is_indicated     also in drug_similar    :    0 of 628
+  diseases of is_indicated     also in disease_similar :  329 of 628
+  diseases of is_contraindicated also in drug_similar    :    0 of 222
+  diseases of is_contraindicated also in disease_similar :  142 of 222
+  pairs shared by is_indicated and is_contraindicated: 99
+
+  Triples (with duplicates): 7357 | unique: 5643 | entities: 1273
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+========================================================================
+MEDIC (as loaded by load_pairs_from_csvs, symmetrize_similarity=True)
+========================================================================
+  is_indicated       medic_indicated.csv                    on disk   6777 | loaded   6776 | diseases: DOID_=740, HP_=210, MONDO_=651, Orphanet_=138
+  is_contraindicated medic_contraindicated.csv              on disk   2797 | loaded   2796 | diseases: DOID_=221, HP_=82, MONDO_=253, Orphanet_=25
+  drug_similar       medic_compound_sim.csv                 on disk    302 | loaded    604 | ids: CHEBI_=7, DB=192, PUBCHEM=13, UNII_=3
+  disease_similar    medic_disease_sim.csv                  on disk   3229 | loaded  12912 | ids: DOID_=453, HP_=120, MONDO_=658, Orphanet_=2
+
+  Unique drugs (clinical): 1838   Unique diseases (clinical): 1989
+  diseases of is_indicated     also in drug_similar    :    0 of 1739
+  diseases of is_indicated     also in disease_similar : 1079 of 1739
+  diseases of is_contraindicated also in drug_similar    :    0 of 581
+  diseases of is_contraindicated also in disease_similar :  395 of 581
+  pairs shared by is_indicated and is_contraindicated: 70
+
+  Triples (with duplicates): 23088 | unique: 16330 | entities: 3827
+  SPLIT ENTITIES (same ID in both ':' and '_' form): 0
+
+Note: PharmacotherapyDB's borrowed file is taken from /data/benchmark/hetionet -- if your config resolved it elsewhere, tell me.
+
+"""
