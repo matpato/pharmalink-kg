@@ -501,10 +501,14 @@ if run_step 2; then
     [ "$LOO" == "true" ] && LOO_FLAG="--loo"
     SKIP_EXPERIMENTS_FLAG=""
     [ "$SKIP_EXPERIMENTS" == "true" ] && SKIP_EXPERIMENTS_FLAG="--skip-experiments"
+    ENV_PASS=()
+    for v in $(compgen -e | grep -E '^(PHARMALINK_[A-Z_]+|CUBLAS_WORKSPACE_CONFIG)$'); do
+        ENV_PASS+=(-e "$v=${!v}")
+    done
 
     echo ""
     echo "Step 2: Training KGE recommender..."
-    sudo docker run --rm $GPU_FLAG $CUDA_DEVICE --entrypoint python3 \
+    sudo docker run --rm "${ENV_PASS[@]}" $GPU_FLAG $CUDA_DEVICE --entrypoint python3 \
         -e PYTHONUNBUFFERED=1 \
         -v $INPUT:/data \
         -v $OUTPUT:/output \

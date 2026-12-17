@@ -88,8 +88,24 @@ venv/
 NER/data/ontologies/*.owl
 NER/data/ontologies/*.txt
 NER/data/ontologies/*.tsv*.bak
-release_v3/
-release_notes/
+
+# private records and local work
+private/
+docs/records/
+*.bak
+__pycache__/
+*.pyc
+ 
+# data and results (released on Zenodo, not in Git)
 standalone/input/
 standalone/output/
 standalone/folds_work/
+standalone/logs/
+standalone/ontologies/
+output/
+release_v*/
+v2/
+release_notes/
+*.owl
+*.patch
+

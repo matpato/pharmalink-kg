@@ -48,7 +48,6 @@ from pykeen.predict import predict_target
 from pykeen.triples import TriplesFactory
 
 import scipy.sparse as sp
-import torch
 from implicit.als import AlternatingLeastSquares
 from implicit.bpr import BayesianPersonalizedRanking
 from pykeen.triples.splitting import _get_cover_deterministic
@@ -57,6 +56,12 @@ import warnings
 import logging
 import csv as _csv
 import re
+
+if os.environ.get("PHARMALINK_DETERMINISTIC") == "1":
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
 
 # W1 (Oct 2026): header detection fixed. PHARMALINK_LEGACY_HEADER=1 restores the
 # old behaviour (first row of every file always treated as a header), only to
@@ -574,7 +579,6 @@ def evaluate_per_relation(
             continue
 
         # --- rank-based metrics ---
-        import torch
         disease_entity_ids = (
             torch.tensor([rec.full_tf.entity_to_id[d] for d in disease_ids 
                   if d in rec.full_tf.entity_to_id])
@@ -1558,6 +1562,14 @@ def run(
       3. k-fold cross-validation + experiment study 
       4. Train final model on full graph
     """
+
+    try:
+        import pykeen; _pk = pykeen.get_version()
+    except Exception:
+        _pk = "?"
+    print(f"Environment: torch {torch.__version__}, pykeen {_pk}, cuda {torch.cuda.is_available()}, "
+        f"deterministic {os.environ.get('PHARMALINK_DETERMINISTIC') == '1'}", flush=True)
+
     # ensure output directory exists
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

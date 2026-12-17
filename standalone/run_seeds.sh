@@ -14,6 +14,13 @@
 #   sudo bash -c 'SEEDS=1 RUN_LABEL=cpu GPU= nohup bash standalone/run_seeds.sh >> logs/run_seeds.log 2>&1 &'
 #   sudo bash -c 'SEEDS=1 RUN_LABEL=pykeen110 PHARMALINK_IMAGE=pharmalink-kg:v3-pykeen1.10 nohup bash standalone/run_seeds.sh >> logs/run_seeds.log 2>&1 &'
 #
+# Ablation (all configurations of build_experiments instead of the Full model only):
+#   sudo bash -c 'SEEDS=1 DATASETS=pharmalinkdb ABLATION=1 nohup bash standalone/run_seeds.sh >> logs/run_seeds.log 2>&1 &'
+# ABLATION=1 drops --skip-experiments and labels the run "ablation" (folder ..._k5_ep1200_ablation)
+# unless RUN_LABEL is given. Folds are built once from the Full-model relations (fixed-fold protocol),
+# so every configuration is scored on the same test pairs. The veto evaluation still runs on the
+# Full model only.
+#
 # Reference runs (k=5, 1,200 epochs, no RUN_LABEL) write to output/.../<dataset>_seed<s>/ as before.
 # Any other run (different k, epochs or a RUN_LABEL) gets its own folder
 #   <dataset>_seed<s>_k<k>_ep<epochs>[_<label>]
@@ -36,7 +43,9 @@ DATASETS="${DATASETS:-pharmalinkdb medic hetionet pharmacotherapydb}"   # order 
 MODELS="${MODELS:-RotatE TransE DistMult ComplEx RGCN}"
 EPOCHS="${EPOCHS:-1200}"; DIM="${DIM:-64}"; CVK="${CVK:-5}"
 GPU="${GPU-0}"                    # GPU= (empty) -> no --gpu option (CPU run)
+ABLATION="${ABLATION:-}"          # non-empty -> run all ablation configurations
 RUN_LABEL="${RUN_LABEL:-}"        # e.g. det, cpu, pykeen110, rep2
+[ -n "$ABLATION" ] && [ -z "$RUN_LABEL" ] && RUN_LABEL="ablation"
 export PHARMALINK_DETERMINISTIC PHARMALINK_IMAGE PHARMALINK_SPLITS_DIR CUBLAS_WORKSPACE_CONFIG 2>/dev/null
 
 ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
@@ -51,6 +60,7 @@ else
   SUFFIX="_k${CVK}_ep${EPOCHS}${RUN_LABEL:+_$RUN_LABEL}"
 fi
 GPU_OPT=""; [ -n "$GPU" ] && GPU_OPT="--gpu $GPU"
+SKIP_OPT="--skip-experiments"; [ -n "$ABLATION" ] && SKIP_OPT=""
 
 HOLD=""; RUNDIR=""; DEST=""
 restore() {                                   # put the reference folder back
@@ -89,7 +99,7 @@ for ds in $DATASETS; do
     echo "$(date '+%F %T')  start  $ds seed $s${SUFFIX}  -> $LOG"
     bash standalone/run_pharmalink-kg.sh --step 2 $BENCH \
         --models $MODELS --epochs "$EPOCHS" --embedding-dim "$DIM" --cv-k "$CVK" $GPU_OPT \
-        --seed "$s" --skip-experiments --veto-eval > "$LOG" 2>&1
+        --seed "$s" $SKIP_OPT --veto-eval > "$LOG" 2>&1
     rc=$?
     n_skip=$(grep -c "skipped:" "$LOG")
     if [ -n "$SUFFIX" ]; then
