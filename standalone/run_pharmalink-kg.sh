@@ -31,6 +31,16 @@ INPUT=$PHARMALINK/standalone/input
 OUTPUT=$PHARMALINK/standalone/output
 ONTOLOGIES=$PHARMALINK/standalone/ontologies
 IMAGE=pharmalink-kg:latest
+# Privileges (Dec 2026): sudo is no longer available to mpato on scratchy, but
+# membership of the docker group is. $SUDO is set below: empty when docker works
+# unprivileged, "sudo" otherwise, so this script runs either way. Because $SUDO is
+# usually empty, the chmod calls cannot change root-owned files written by earlier
+# sudo runs or by the container; they end in "|| true" so that set -e does not abort.
+# Files the container writes are owned by root (uid 50000 in some runs): readable and
+# deletable (the directories are 777), but not chmod-able. Previous version with
+# unconditional sudo: run_pharmalink-kg.sh.bak_<date>.
+SUDO=""
+docker info >/dev/null 2>&1 || SUDO="sudo"
 
 mkdir -p $INPUT $OUTPUT $ONTOLOGIES
 
@@ -144,7 +154,7 @@ while [[ $# -gt 0 ]]; do
         --gpu)               GPU_FLAG="--runtime=nvidia"; CUDA_DEVICE="-e CUDA_VISIBLE_DEVICES=$2"; shift 2 ;;
         --step)              STEP="$2"; shift 2 ;;
         --from-medjsonify)   FROM_MEDJSONIFY=1; shift ;;
-        --rebuild)           sudo docker rmi $IMAGE 2>/dev/null || true; shift ;;
+        --rebuild)           $SUDO docker rmi $IMAGE 2>/dev/null || true; shift ;;
         --loo)               LOO=true; shift ;;
         --benchmark)
             if [[ -n "$2" && "$2" != --* ]]; then BENCHMARK="$2"; shift 2
@@ -282,7 +292,7 @@ if [ "$FROM_MEDJSONIFY" == "1" ]; then
     if [ -d "$INPUT/dataset" ] && [ -n "$(ls -A $INPUT/dataset 2>/dev/null)" ]; then
         ARCHIVE=$INPUT/archive/dataset_$(date +%Y%m%d_%H%M%S)
         mkdir -p $INPUT/archive
-        sudo mv $INPUT/dataset $ARCHIVE
+        $SUDO mv $INPUT/dataset $ARCHIVE
         echo "Previous dataset archived to $ARCHIVE"
     fi
     mkdir -p $INPUT/dataset
@@ -309,15 +319,17 @@ if [ -z "$BENCHMARK" ] && { run_step 1 || run_step 2; }; then
     done
 fi
 
-if ! sudo docker image inspect $IMAGE &>/dev/null; then
+if ! $SUDO docker image inspect $IMAGE &>/dev/null; then
     echo "Building $IMAGE ..."
-    sudo docker build -t $IMAGE $PHARMALINK
+    $SUDO docker build -t $IMAGE $PHARMALINK
 else
     echo "Image $IMAGE already exists -- skipping build"
 fi
 
-sudo chmod -R 755 $PHARMALINK/similarities $PHARMALINK/kge $PHARMALINK/benchmark $PHARMALINK/plots
-sudo chmod -R 777 $INPUT $OUTPUT $ONTOLOGIES
+#$SUDO chmod -R 755 $PHARMALINK/similarities $PHARMALINK/kge $PHARMALINK/benchmark $PHARMALINK/plots
+#$SUDO chmod -R 777 $INPUT $OUTPUT $ONTOLOGIES
+$SUDO chmod -R 755 $PHARMALINK/similarities $PHARMALINK/kge $PHARMALINK/benchmark $PHARMALINK/plots 2>/dev/null || true
+$SUDO chmod -R 777 $INPUT $OUTPUT $ONTOLOGIES 2>/dev/null || true
 
 if [ -n "$BENCHMARK" ]; then
     RECS_DIR="$OUTPUT/benchmark/$BENCHMARK"
@@ -333,7 +345,7 @@ if run_step 0; then
     if [ "$BENCHMARK" == "hetionet" ]; then
         echo ""
         echo "Step 0: Building Hetionet benchmark CSVs..."
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data \
             -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark \
             $IMAGE /opt/airflow/dags/benchmark/build_hetionet_csv.py \
@@ -343,7 +355,7 @@ if run_step 0; then
     elif [ "$BENCHMARK" == "pharmacotherapydb" ]; then
         echo ""
         echo "Step 0: Building PharmacotherapyDB benchmark CSVs..."
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data \
             -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark \
             $IMAGE /opt/airflow/dags/benchmark/build_pharmacotherapydb_csv.py \
@@ -356,10 +368,10 @@ if run_step 0; then
         # Raw MeDIC files in $INPUT/benchmark/medic/. Built in a work folder, IDs converted
         # (DOID/MONDO/HP/CHEBI -> colon form), then installed; previous files archived.
         B="$INPUT/benchmark/medic"; S="$INPUT/benchmark/medic_step0"
-        mkdir -p "$S/canon"; sudo rm -rf "$S"/*; mkdir -p "$S/canon"; chmod -R 777 "$S"
+        mkdir -p "$S/canon"; $SUDO rm -rf "$S"/*; mkdir -p "$S/canon"; chmod -R 777 "$S"
         echo ""
         echo "Step 0: Building MeDIC benchmark CSVs..."
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark \
             $IMAGE /opt/airflow/dags/benchmark/build_medic_csv.py \
             --indications-csv "/data/benchmark/medic/Indications List.csv" \
@@ -368,15 +380,15 @@ if run_step 0; then
             --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
             --output-dir /data/benchmark/medic_step0 \
             || { echo "ERROR: build_medic_csv failed"; exit 1; }
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $PHARMALINK/benchmark:/opt/airflow/dags/benchmark:ro \
             $IMAGE /opt/airflow/dags/benchmark/canonicalize_ids.py --output-dir /data/benchmark/medic_step0/canon \
             /data/benchmark/medic_step0/medic_indicated.csv /data/benchmark/medic_step0/medic_contraindicated.csv \
             || { echo "ERROR: canonicalize_ids failed"; exit 1; }
         A="$INPUT/archive/medic_$(date +%Y%m%d_%H%M%S)"; mkdir -p "$A"
         cp -p "$B"/medic_indicated.csv "$B"/medic_contraindicated.csv "$A"/ 2>/dev/null
-        sudo cp "$S"/canon/medic_indicated.csv "$S"/canon/medic_contraindicated.csv "$B"/
-        sudo chown -R $(id -u):$(id -g) "$B" "$S" "$A"
+        $SUDO cp "$S"/canon/medic_indicated.csv "$S"/canon/medic_contraindicated.csv "$B"/
+        $SUDO chown -R $(id -u):$(id -g) "$B" "$S" "$A"
         echo "MeDIC clinical files installed in $B (previous in $A). Run Step 1 next: the similarity files depend on them."
 
     else
@@ -405,10 +417,10 @@ if run_step 1; then
     
     elif [ "$BENCHMARK" == "medic" ]; then
         B="$INPUT/benchmark/medic"; S="$INPUT/benchmark/medic_step1"
-        mkdir -p "$S"; sudo rm -f "$S"/*; chmod 777 "$S"
+        mkdir -p "$S"; $SUDO rm -f "$S"/*; chmod 777 "$S"
         echo ""
         echo "Step 1: MeDIC drug similarity (from its own SMILES)..."
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
             $IMAGE /opt/airflow/dags/similarities/build_medic_drug_similarity.py \
             --medic-drug-csv "/data/benchmark/medic/MeDIC Drug List.csv" \
@@ -419,7 +431,7 @@ if run_step 1; then
             || { echo "ERROR: MeDIC drug similarity failed"; exit 1; }
         echo ""
         echo "Step 1: MeDIC disease similarity (DO/ORDO/HP/MONDO)..."
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $ONTOLOGIES:/data/ontologies $ONTO_MOUNTS \
             -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
             $IMAGE /opt/airflow/dags/similarities/disease_similarity.py \
@@ -431,13 +443,13 @@ if run_step 1; then
         # keep the previous files, then install the new ones under the names the KGE loader reads
         A="$INPUT/archive/medic_$(date +%Y%m%d_%H%M%S)"; mkdir -p "$A"
         cp -p "$B"/medic_compound_sim* "$B"/medic_disease_sim* "$A"/ 2>/dev/null
-        sudo cp "$S"/medic_compound_sim.csv "$S"/medic_compound_sim_scores.csv "$S"/medic_compound_sim.meta.json "$B"/
-        sudo cp "$S"/disease_similar.csv "$B"/medic_disease_sim.csv
-        [ -f "$S"/disease_similar.meta.json ] && sudo cp "$S"/disease_similar.meta.json "$B"/medic_disease_sim.meta.json
-        sudo chown -R $(id -u):$(id -g) "$B" "$S" "$A"
+        $SUDO cp "$S"/medic_compound_sim.csv "$S"/medic_compound_sim_scores.csv "$S"/medic_compound_sim.meta.json "$B"/
+        $SUDO cp "$S"/disease_similar.csv "$B"/medic_disease_sim.csv
+        [ -f "$S"/disease_similar.meta.json ] && $SUDO cp "$S"/disease_similar.meta.json "$B"/medic_disease_sim.meta.json
+        $SUDO chown -R $(id -u):$(id -g) "$B" "$S" "$A"
         {
             echo "date: $(date -Iseconds)"
-            echo "image: $(sudo docker image inspect $IMAGE --format '{{.Id}}')"
+            echo "image: $($SUDO docker image inspect $IMAGE --format '{{.Id}}')"
             echo "ontologies: DO=$DO_IN ORDO=$ORDO_IN HP=$HP_IN MONDO=$MONDO_IN"
             echo "host files: DO=${OBO_FILE_PATH:-cache} ORDO=${ORDO_FILE_PATH:-cache} HP=${HP_FILE_PATH:-cache} MONDO=${MONDO_FILE_PATH:-cache}"
             echo "scripts (sha256):"
@@ -456,7 +468,7 @@ if run_step 1; then
         echo ""
         echo "Step 1: drug and disease similarity for PharmaLinkDB (thresholds 0.7)..."
         chmod 777 "$SIM_DIR"
-        sudo docker run --rm $GPU_FLAG $CUDA_DEVICE --entrypoint bash \
+        $SUDO docker run --rm $GPU_FLAG $CUDA_DEVICE --entrypoint bash \
             -v $SIM_DIR:/data \
             -v $ONTOLOGIES:/data/ontologies $ONTO_MOUNTS \
             -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
@@ -471,10 +483,10 @@ if run_step 1; then
                     --output-dir          /data \
                     $DISEASE_THRESHOLD $DISEASE_ONTOLOGY_ARGS
             "
-        sudo chown -R $(id -u):$(id -g) "$SIM_DIR"
+        $SUDO chown -R $(id -u):$(id -g) "$SIM_DIR"
         {
             echo "date: $(date -Iseconds)"
-            echo "image: $(sudo docker image inspect $IMAGE --format '{{.Id}}')"
+            echo "image: $($SUDO docker image inspect $IMAGE --format '{{.Id}}')"
             echo "git: $(git -C $PHARMALINK rev-parse HEAD 2>/dev/null || echo unknown)"
             echo "ontologies: DO=$DO_IN ORDO=$ORDO_IN HP=$HP_IN MONDO=$MONDO_IN"
             echo "host files: DO=${OBO_FILE_PATH:-cache} ORDO=${ORDO_FILE_PATH:-cache} HP=${HP_FILE_PATH:-cache} MONDO=${MONDO_FILE_PATH:-cache}"
@@ -508,7 +520,7 @@ if run_step 2; then
 
     echo ""
     echo "Step 2: Training KGE recommender..."
-    sudo docker run --rm "${ENV_PASS[@]}" $GPU_FLAG $CUDA_DEVICE --entrypoint python3 \
+    $SUDO docker run --rm "${ENV_PASS[@]}" $GPU_FLAG $CUDA_DEVICE --entrypoint python3 \
         -e PYTHONUNBUFFERED=1 \
         -v $INPUT:/data \
         -v $OUTPUT:/output \
@@ -527,7 +539,7 @@ fi
 if run_step 3; then
     echo ""
     echo "Step 3: Mapping IDs to names on the recommendations (local files, offline)..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $OUTPUT:/output \
         -v $INPUT:/data \
         -v $ONTOLOGIES:/data/ontologies $ONTO_MOUNTS \
@@ -579,7 +591,7 @@ if run_step 4; then
         for m in "${MODELS_LIST[@]}"; do
             CSV_ARGS+=("${PLOTS_INPUT_DIR}/kge_recommendations_${m}_${RUN_TAG}.csv")
         done
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $OUTPUT:/output \
             -v $PHARMALINK/plots:/opt/airflow/dags/plots \
             $IMAGE /opt/airflow/dags/plots/plots.py \
@@ -593,7 +605,7 @@ if run_step 4; then
             echo "Error: --plot-mode boxplot needs --boxplot-csv <file> (in $PLOTS_INPUT_DIR)." >&2
             exit 1
         fi
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $OUTPUT:/output \
             -v $PHARMALINK/plots:/opt/airflow/dags/plots \
             $IMAGE /opt/airflow/dags/plots/plots.py \
@@ -611,7 +623,7 @@ if run_step 4; then
         for m in "${MODELS_TO_RUN[@]}"; do
             CSV_ARGS+=("${PLOTS_INPUT_DIR}/kge_recommendations_${m}_${RUN_TAG}.csv")
         done
-        sudo docker run --rm --entrypoint python3 \
+        $SUDO docker run --rm --entrypoint python3 \
             -v $INPUT:/data -v $OUTPUT:/output \
             -v $PHARMALINK/plots:/opt/airflow/dags/plots \
             $IMAGE /opt/airflow/dags/plots/plots.py \
@@ -634,10 +646,10 @@ if run_step diag-dataset; then
         DIAGNOSTIC_INPUT_DIR="$INPUT/dataset"
     fi
     mkdir -p "$OUTPUT/diagnostic/dataset"
-    sudo chmod -R 777 "$OUTPUT/diagnostic/dataset"
+    $SUDO chmod -R 777 "$OUTPUT/diagnostic/dataset" 2>/dev/null || true
     echo ""
     echo "diag-dataset: epoch / embedding-dim sweep..."
-    sudo docker run --rm --entrypoint /bin/bash \
+    $SUDO docker run --rm --entrypoint /bin/bash \
         -v "$DIAGNOSTIC_INPUT_DIR":/data \
         -v $OUTPUT/diagnostic/dataset:/output/diagnostic/dataset \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
@@ -653,10 +665,10 @@ fi
 
 if run_step diag-hetionet; then
     mkdir -p "$OUTPUT/diagnostic/hetionet"
-    sudo chmod -R 777 "$OUTPUT/diagnostic/hetionet"
+    $SUDO chmod -R 777 "$OUTPUT/diagnostic/hetionet" 2>/dev/null || true
     echo ""
     echo "diag-hetionet: epoch / embedding-dim sweep on Hetionet..."
-    sudo docker run --rm --entrypoint /bin/bash \
+    $SUDO docker run --rm --entrypoint /bin/bash \
         -v "$INPUT/benchmark/hetionet":/data \
         -v $OUTPUT/diagnostic/hetionet:/output/diagnostic \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
@@ -681,7 +693,7 @@ fi
 if run_step kg-mapping; then                      # was 0b
     echo ""
     echo "kg-mapping: ID -> name datasets (drug-disease + drug similarity)..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
         -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
@@ -697,7 +709,7 @@ fi
 if run_step diagnose-disease-sim; then            # was 0c
     echo ""
     echo "diagnose-disease-sim: disease similarity coverage report..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
         -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
@@ -712,7 +724,7 @@ fi
 if run_step find-doid-release; then               # was 0d
     echo ""
     echo "find-doid-release: DO release matching an old disease_similar.csv..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
         -v $PHARMALINK/similarities:/opt/airflow/dags/similarities \
@@ -729,7 +741,7 @@ fi
 if run_step dedupe-drugs; then                    # was 0e
     echo ""
     echo "dedupe-drugs: duplicate drug identities in drug_similar.csv..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
         -e SIMILARITIES_DIR=/opt/airflow/dags/similarities \
@@ -741,7 +753,7 @@ fi
 if run_step apply-id-map; then                    # was 0f
     echo ""
     echo "apply-id-map: canonical drug IDs in indicated/contraindicated..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
         $IMAGE /opt/airflow/dags/kge/apply_canonical_id_map.py \
@@ -754,7 +766,7 @@ fi
 if run_step denylist-recs; then                   # was 0g
     echo ""
     echo "denylist-recs: remove denylisted rows from the named recommendations..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $OUTPUT:/output \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
@@ -769,7 +781,7 @@ fi
 if run_step denylist-source; then                 # was 0h
     echo ""
     echo "denylist-source: remove denylisted rows from indicated/contraindicated..."
-    sudo docker run --rm --entrypoint python3 \
+    $SUDO docker run --rm --entrypoint python3 \
         -v $OUTPUT:/output \
         -v $INPUT:/data \
         -v $PHARMALINK/kge:/opt/airflow/dags/kge \
