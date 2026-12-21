@@ -22,6 +22,11 @@ EX = {
         "    --records /home/mpato/MedJsonify/jsonify/output/xml_files --per-relation 100 --double 50 \\",
         "    --seed 20261210 --out release_notes/audit",
         "bash tools/run.sh audit_sample.py score --dir release_notes/audit"],
+    "assemble_results.py": [
+        "python3 tools/assemble_results.py                 # report only",
+        "python3 tools/assemble_results.py --write"],
+    "build_triples_all.py": [
+        "python3 tools/build_triples_all.py --release release_v3 --report-only"],    
     "check_folds.py": [
         "bash tools/run.sh check_folds.py standalone/folds_work/out/splits standalone/input/dataset"],
     "check_specific.py": [

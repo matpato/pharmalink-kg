@@ -1,0 +1,11 @@
+metric,relation,model,experiment,n_seeds,mean,sd,min,max,formatted
+MRR,is_indicated,RotatE,Full model,5,0.30219999999999997,0.004969909455915676,0.294,0.307,0.302 ± 0.005
+MRR,is_indicated,DistMult,Full model,5,0.2924,0.004669047011971505,0.287,0.299,0.292 ± 0.005
+MRR,is_indicated,RGCN,Full model,5,0.266,0.012328828005937943,0.251,0.285,0.266 ± 0.012
+MRR,is_indicated,TransE,Full model,5,0.127,0.005700877125495695,0.122,0.135,0.127 ± 0.006
+MRR,is_indicated,ComplEx,Full model,5,0.017,0.0012247448713915887,0.015,0.018,0.017 ± 0.001
+MRR,is_contraindicated,RotatE,Full model,5,0.3356,0.00904433524367599,0.327,0.345,0.336 ± 0.009
+MRR,is_contraindicated,DistMult,Full model,5,0.33699999999999997,0.048769867746386183,0.251,0.367,0.337 ± 0.049
+MRR,is_contraindicated,RGCN,Full model,5,0.3012,0.017991664736760737,0.276,0.319,0.301 ± 0.018
+MRR,is_contraindicated,TransE,Full model,5,0.1576,0.005029910535983721,0.15,0.163,0.158 ± 0.005
+MRR,is_contraindicated,ComplEx,Full model,5,0.015600000000000001,0.0011401754250991384,0.014,0.017,0.016 ± 0.001

@@ -13,6 +13,8 @@
 # Other image: PHARMALINK_IMAGE=pharmalink-kg:v3-20261206 bash tools/run.sh ...
 set -e
 IMG="${PHARMALINK_IMAGE:-pharmalink-kg:latest}"
+SUDO=""
+docker info >/dev/null 2>&1 || SUDO="sudo"
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
 if [ $# -lt 1 ]; then
   echo "usage: bash tools/run.sh <script.py> [arguments ...]   (scripts: $(cd "$TOOLS" && ls *.py | tr '\n' ' '))"
@@ -21,13 +23,13 @@ fi
 SCRIPT="$1"; shift
 [ -f "$TOOLS/$SCRIPT" ] || { echo "no such tool: $TOOLS/$SCRIPT"; exit 1; }
 ME="$(id -u):$(id -g)"
-D=(sudo docker run --rm -i -e HOME=/tmp -v "$HOME:$HOME" -w "$PWD" --entrypoint python3)
+D=($SUDO docker run --rm -i -e HOME=/tmp -v "$HOME:$HOME" -w "$PWD" --entrypoint python3)
 
 # folder that holds pronto, as seen by the image's own user (empty if pronto is not installed)
-SP="$(sudo docker run --rm --entrypoint python3 "$IMG" -c \
+SP="$($SUDO docker run --rm --entrypoint python3 "$IMG" -c \
       'import os, pronto; print(os.path.dirname(os.path.dirname(pronto.__file__)))' 2>/dev/null || true)"
 
-if sudo docker run --rm -u "$ME" -e PYTHONPATH="$SP" --entrypoint python3 "$IMG" -c 'import pronto' 2>/dev/null; then
+if $SUDO docker run --rm -u "$ME" -e PYTHONPATH="$SP" --entrypoint python3 "$IMG" -c 'import pronto' 2>/dev/null; then
   exec "${D[@]}" -u "$ME" -e PYTHONPATH="$SP" "$IMG" "$TOOLS/$SCRIPT" "$@"
 fi
 
@@ -37,6 +39,6 @@ set +e
 "${D[@]}" -u 0 -e PYTHONPATH="$SP" "$IMG" "$TOOLS/$SCRIPT" "$@"
 RC=$?
 set -e
-sudo find "$PWD" -newer "$MARK" ! -user "$(id -u)" -exec chown "$ME" {} + 2>/dev/null || true
+$SUDO find "$PWD" -newer "$MARK" ! -user "$(id -u)" -exec chown "$ME" {} + 2>/dev/null || true
 rm -f "$MARK"
 exit $RC

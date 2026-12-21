@@ -1,0 +1,33 @@
+metric,relation,model,experiment,n_seeds,mean,sd,min,max,formatted
+NDCG@10,is_indicated,ComplEx,Full model,5,0.02,0.0027386127875258298,0.016,0.023,0.020 ± 0.003
+NDCG@10,is_indicated,ComplEx,No drug similarity,5,0.0158,0.0016431676725154984,0.014,0.018,0.016 ± 0.002
+NDCG@10,is_indicated,ComplEx,No disease similarity,5,0.0184,0.0024083189157584595,0.015,0.021,0.018 ± 0.002
+NDCG@10,is_indicated,ComplEx,No contraindication,5,0.013,0.0015811388300841897,0.011,0.015,0.013 ± 0.002
+NDCG@10,is_indicated,ComplEx,Indication only,5,0.0106,0.00151657508881031,0.009,0.013,0.011 ± 0.002
+NDCG@10,is_indicated,DistMult,Full model,5,0.3744,0.009126883367283716,0.36,0.384,0.374 ± 0.009
+NDCG@10,is_indicated,DistMult,No drug similarity,5,0.3892,0.0023874672772626663,0.386,0.392,0.389 ± 0.002
+NDCG@10,is_indicated,DistMult,No disease similarity,5,0.376,0.004183300132670381,0.37,0.38,0.376 ± 0.004
+NDCG@10,is_indicated,DistMult,No contraindication,5,0.3586,0.0053197744313081595,0.353,0.366,0.359 ± 0.005
+NDCG@10,is_indicated,DistMult,Indication only,5,0.3246,0.0029664793948382677,0.321,0.328,0.325 ± 0.003
+NDCG@10,is_indicated,RotatE,Full model,5,0.39940000000000003,0.006841052550594834,0.388,0.406,0.399 ± 0.007
+NDCG@10,is_indicated,RotatE,No drug similarity,5,0.40859999999999996,0.007092249290598841,0.397,0.414,0.409 ± 0.007
+NDCG@10,is_indicated,RotatE,No disease similarity,5,0.4056,0.006618156843109702,0.395,0.413,0.406 ± 0.007
+NDCG@10,is_indicated,RotatE,No contraindication,5,0.38880000000000003,0.003768288736283358,0.385,0.393,0.389 ± 0.004
+NDCG@10,is_indicated,RotatE,Indication only,5,0.39680000000000004,0.004868264577855238,0.391,0.404,0.397 ± 0.005
+NDCG@10,is_indicated,RGCN,Full model,5,0.3826,0.005504543577809159,0.377,0.388,0.383 ± 0.006
+NDCG@10,is_indicated,RGCN,No drug similarity,5,0.3598,0.009833615815151601,0.343,0.366,0.360 ± 0.010
+NDCG@10,is_indicated,RGCN,No disease similarity,5,0.3722,0.005310367218940707,0.366,0.378,0.372 ± 0.005
+NDCG@10,is_indicated,RGCN,No contraindication,5,0.3504,0.010737783756436888,0.339,0.368,0.350 ± 0.011
+NDCG@10,is_indicated,RGCN,Indication only,5,0.3262,0.0067230945255886505,0.322,0.338,0.326 ± 0.007
+NDCG@10,is_contraindicated,ComplEx,Full model,5,0.022,0.0015811388300841895,0.02,0.024,0.022 ± 0.002
+NDCG@10,is_contraindicated,ComplEx,No drug similarity,5,0.0174,0.0016733200530681508,0.015,0.019,0.017 ± 0.002
+NDCG@10,is_contraindicated,ComplEx,No disease similarity,5,0.0206,0.002701851217221259,0.017,0.024,0.021 ± 0.003
+NDCG@10,is_contraindicated,DistMult,Full model,5,0.3948,0.06480509239249645,0.321,0.468,0.395 ± 0.065
+NDCG@10,is_contraindicated,DistMult,No drug similarity,5,0.4186,0.051819880354937155,0.359,0.46,0.419 ± 0.052
+NDCG@10,is_contraindicated,DistMult,No disease similarity,5,0.3832,0.0708498412136541,0.288,0.488,0.383 ± 0.071
+NDCG@10,is_contraindicated,RotatE,Full model,5,0.4316,0.010644247272588146,0.414,0.441,0.432 ± 0.011
+NDCG@10,is_contraindicated,RotatE,No drug similarity,5,0.4412,0.007949842765740725,0.428,0.449,0.441 ± 0.008
+NDCG@10,is_contraindicated,RotatE,No disease similarity,5,0.4562,0.006760177512462234,0.449,0.466,0.456 ± 0.007
+NDCG@10,is_contraindicated,RGCN,Full model,5,0.4464,0.010310189135025611,0.431,0.456,0.446 ± 0.010
+NDCG@10,is_contraindicated,RGCN,No drug similarity,5,0.412,0.012062338081814802,0.4,0.425,0.412 ± 0.012
+NDCG@10,is_contraindicated,RGCN,No disease similarity,5,0.436,0.006284902544988273,0.428,0.443,0.436 ± 0.006

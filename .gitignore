@@ -102,6 +102,7 @@ standalone/output/
 standalone/folds_work/
 standalone/logs/
 standalone/ontologies/
+code/attic
 output/
 release_v*/
 v2/
