@@ -4,7 +4,7 @@
 [![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE.svg?logo=Apache%20Airflow&logoColor=white)](https://airflow.apache.org)
 [![PyKEEN](https://img.shields.io/badge/PyKEEN-1.11.1-orange.svg)](https://pykeen.readthedocs.io)
 [![RDKit](https://img.shields.io/badge/RDKit-2022.09.5-green.svg)](https://www.rdkit.org)
-<!-- after the Zenodo release: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25500095.svg)](https://doi.org/10.5281/10.5281/zenodo.25500095)
 
 ## Overview
 
@@ -315,7 +315,7 @@ Software (cite the version you used):
   version   = {3.0.0},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.XXXXXXX},
+  doi       = {10.5281/zenodo.25500095},
   url       = {https://github.com/matpato/pharmalink-kg}
 }
 ```
