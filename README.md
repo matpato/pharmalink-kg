@@ -4,8 +4,7 @@
 [![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE.svg?logo=Apache%20Airflow&logoColor=white)](https://airflow.apache.org)
 [![PyKEEN](https://img.shields.io/badge/PyKEEN-1.11.1-orange.svg)](https://pykeen.readthedocs.io)
 [![RDKit](https://img.shields.io/badge/RDKit-2022.09.5-green.svg)](https://www.rdkit.org)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25500095.svg)](https://doi.org/10.5281/10.5281/zenodo.25500095)
-
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25500095.svg)](https://doi.org/10.5281/zenodo.25500095)
 ## Overview
 
 **pharmalink-kg** turns drug–disease relations extracted from drug labels into the released **PharmaLinkDB**
