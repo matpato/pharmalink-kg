@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+title: "PharmaLink-KG: pipeline for building and evaluating PharmaLinkDB"
+message: "If you use this software or the PharmaLinkDB dataset, please cite both the dataset and the paper below."
+type: software
+authors:
+  - family-names: Pato
+    given-names: Matilde
+    orcid: "https://orcid.org/0000-0001-8976-7651"
+    affiliation: "ISEL/UPL"
+    email: matilde.pato@isel.pt
+  - family-names: Datia
+    given-names: Nuno
+    orcid: "https://orcid.org/0000-0003-1600-0227"
+    affiliation: "ISEL/UPL"
+  - family-names: Pereira
+    given-names: Ana Carolina
+    orcid: "https://orcid.org/0009-0003-3675-6184"
+    affiliation: "ISEL/UPL"
+repository-code: "https://github.com/matpato/pharmalink-kg"
+url: "https://github.com/matpato/pharmalink-kg"
+abstract: >-
+  Pipeline for constructing PharmaLinkDB, a multi-relational knowledge graph
+  linking drugs and diseases from FDA DailyMed Structured Product Labels, and
+  for evaluating knowledge-graph embedding models on it under a coverage-safe
+  k-fold protocol with fixed, published splits. Includes the extraction and
+  similarity construction steps, the cross-validation and ablation harness, the
+  rank-then-veto inference implementation, benchmark build scripts for Hetionet,
+  MeDIC and PharmacotherapyDB, and the figure scripts used in the paper.
+keywords:
+  - knowledge graph
+  - drug repurposing
+  - contraindication
+  - link prediction
+  - knowledge graph embedding
+  - benchmark
+  - pharmacovigilance
+license: MIT          # e.g. MIT, Apache-2.0, GPL-3.0 -- must match LICENSE
+version: 3.0.0
+date-released: "2026-12-21"
+
+# The dataset this code builds and evaluates.
+references:
+  - type: data
+    title: "PharmaLinkDB version 3"
+    authors:
+      - family-names: Pato
+        given-names: Matilde
+    doi: "10.5281/zenodo.25497432"      # the reserved dataset DOI
+    year: 2026
+    publisher:
+      name: Zenodo

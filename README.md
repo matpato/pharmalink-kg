@@ -320,4 +320,4 @@ Software (cite the version you used):
 }
 ```
 
-Dataset: PharmaLinkDB, [doi:10.5281/zenodo.21384487](https://doi.org/10.5281/zenodo.21384487) (concept DOI; version 3: [doi:10.5281/zenodo.225335010][https://doi.org/10.5281/zenodo.25335010.]).
+Dataset: PharmaLinkDB, [doi:10.5281/zenodo.21384487](https://doi.org/10.5281/zenodo.21384487) (concept DOI; version 3: [doi:10.5281/zenodo.25497432](https://doi.org/10.5281/zenodo.25497432)).
